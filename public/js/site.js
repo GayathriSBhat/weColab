@@ -5,6 +5,7 @@ import { navigate, refresh, state, activityFeed } from './app.js';
 import { docsView, docDetailView } from './docs.js';
 import { listsView, listView } from './lists.js';
 import { pagesView, pageView, pageEditor } from './pages.js';
+import { graphView } from './graph.js';
 
 export const siteRoutes = [
   [/^\/sites\/([^/]+)$/, siteHome],
@@ -19,6 +20,7 @@ export const siteRoutes = [
   [/^\/sites\/([^/]+)\/members$/, membersView],
   [/^\/sites\/([^/]+)\/settings$/, settingsView],
   [/^\/sites\/([^/]+)\/recycle$/, recycleView],
+  [/^\/sites\/([^/]+)\/graph$/, graphView],
 ];
 
 export const siteBase = (slug) => `/sites/${enc(slug)}`;
@@ -46,6 +48,7 @@ export async function siteShell(slug, active, build) {
       h('nav', { class: 'site-nav', 'aria-label': 'Site navigation' },
         item('home', base, 'home', 'Home'),
         item('documents', `${base}/documents`, 'folder', 'Documents'),
+        item('graph', `${base}/graph`, 'graph', 'Document graph'),
         item('lists', `${base}/lists`, 'list', 'Lists'),
         item('pages', `${base}/pages`, 'page', 'Pages'),
         item('members', `${base}/members`, 'users', 'Members'),

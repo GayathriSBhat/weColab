@@ -10,7 +10,17 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "seed:demo": "node scripts/seed-demo.js",
+    "migrate:sqlite": "node scripts/migrate-from-sqlite.js",
+    "deploy:gcp": "./scripts/gcp-deploy.sh",
+    "deploy:gcp-free": "./scripts/gcp-free-tier.sh"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@google-cloud/storage": "^9.0.0",
+    "google-auth-library": "^11.3.4",
+    "pg": "^8.23.1"
+  }
 }

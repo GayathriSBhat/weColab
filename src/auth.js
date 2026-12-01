@@ -18,11 +18,10 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(expected, actual);
 }
 
-export function createSession(db, userId) {
+export async function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('base64url');
-  db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)')
-    .run(token, userId, Date.now() + SESSION_TTL_MS);
-  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  await db.run('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)', token, userId, Date.now() + SESSION_TTL_MS);
+  await db.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
   return token;
 }
 
@@ -31,12 +30,12 @@ export function sessionCookie(token, secure) {
   return `${COOKIE}=${token || ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
-export function currentUser(db, req) {
+export async function currentUser(db, req) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
-  const row = db.prepare(`
+  const row = await db.get(`
     SELECT u.id, u.email, u.name, u.is_admin, s.expires_at
-    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`).get(token);
+    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`, token);
   if (!row || row.expires_at < Date.now()) return null;
   return { id: row.id, email: row.email, name: row.name, is_admin: !!row.is_admin, token };
 }
@@ -47,10 +46,10 @@ export const ROLE_RANK = { visitor: 1, member: 2, owner: 3 };
  * Loads a site by slug and checks the user's role on it.
  * Admins act as owners everywhere. Non-members get 404 so site existence isn't leaked.
  */
-export function requireSite(db, user, slug, minRole = 'visitor') {
-  const site = db.prepare('SELECT * FROM sites WHERE slug = ?').get(slug);
+export async function requireSite(db, user, slug, minRole = 'visitor') {
+  const site = await db.get('SELECT * FROM sites WHERE slug = ?', slug);
   if (!site) fail(404, 'Site not found');
-  let role = db.prepare('SELECT role FROM site_members WHERE site_id = ? AND user_id = ?').get(site.id, user.id)?.role;
+  let role = (await db.get('SELECT role FROM site_members WHERE site_id = ? AND user_id = ?', site.id, user.id))?.role;
   if (user.is_admin) role = 'owner';
   if (!role) fail(404, 'Site not found');
   if (ROLE_RANK[role] < ROLE_RANK[minRole]) fail(403, `This action requires the ${minRole} role`);
