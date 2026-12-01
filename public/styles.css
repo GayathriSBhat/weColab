@@ -561,3 +561,15 @@ details.menu summary::-webkit-details-marker { display: none; }
 .pw-match.bad { color: var(--text-muted); }
 .error-line { display: block; }
 .error-line + .error-line { margin-top: 2px; }
+
+/* ---------------------------------------------------------------- google */
+
+.brand-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+.btn-google { background: #fff; color: #1f1f1f; border-color: #747775; font-weight: 500; gap: 10px; }
+.btn-google:hover { background: #f2f2f2; color: #1f1f1f; }
+@media (prefers-color-scheme: dark) {
+  .btn-google { background: #131314; color: #e3e3e3; border-color: #8e918f; }
+  .btn-google:hover { background: #1f1f20; color: #e3e3e3; }
+}
+.auth-divider { display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.auth-divider::before, .auth-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }

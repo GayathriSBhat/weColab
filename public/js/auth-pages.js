@@ -66,6 +66,40 @@ function passwordStrength(pw, { name = '', email = '' } = {}) {
   return { score, label: labels[score], hint };
 }
 
+
+// --------------------------------------------------------------- Google
+
+const G_LOGO = '<svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+
+const GOOGLE_ERRORS = {
+  google_cancelled: 'Google sign-in was cancelled.',
+  google_expired: 'Your Google sign-in took too long or was interrupted. Please try again.',
+  google_failed: 'Google sign-in didn’t work. Please try again.',
+  google_unverified: 'Your Google account’s email address isn’t verified yet.',
+  google_no_account: 'There’s no weColab account for that Google account. Ask an administrator to invite you.',
+  google_domain: () => `Use your ${(state.config?.google?.allowedDomains || []).join(' or ')} Google account.`,
+};
+
+const googleOn = () => !!state.config?.google?.signIn;
+
+function googleButton(label) {
+  const next = new URLSearchParams(location.search).get('next');
+  const href = `/api/auth/google/start${next ? `?next=${enc(next)}` : ''}`;
+  // A full-page navigation (not the SPA router): the server redirects to Google.
+  return [
+    h('a', { href, class: 'btn btn-google btn-block', target: '_self' }, h('span', { class: 'brand-icon', html: G_LOGO }), label),
+    h('div', { class: 'auth-divider', role: 'separator' }, h('span', {}, 'or')),
+  ];
+}
+
+/** Error banner for ?error= codes coming back from the Google flow. */
+function googleError() {
+  const code = new URLSearchParams(location.search).get('error');
+  const msg = GOOGLE_ERRORS[code];
+  if (!msg) return null;
+  return h('p', { class: 'form-error', role: 'alert' }, typeof msg === 'function' ? msg() : msg);
+}
+
 // -------------------------------------------------------------------- sign in
 
 export async function loginView() {
@@ -95,6 +129,8 @@ export async function loginView() {
   brand(),
   h('h1', {}, 'Sign in'),
   h('p', { class: 'muted' }, 'Welcome back to your team workspace.'),
+  googleError(),
+  googleOn() ? googleButton('Continue with Google') : null,
   field('Email', email),
   field('Password', passwordBox(password)),
   error, submit,
@@ -183,6 +219,8 @@ export async function signupView() {
   h('p', { class: 'muted' }, state.firstRun
     ? 'You’re the first person here, so this account will be the administrator.'
     : 'Join your team on weColab. It only takes a minute.'),
+  googleError(),
+  googleOn() ? googleButton('Sign up with Google') : null,
   field('Full name', name),
   field('Work email', email, 'You’ll use this to sign in.'),
   h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Password'), passwordBox(password), strength),

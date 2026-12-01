@@ -5,7 +5,7 @@ import { cleanupView } from './cleanup.js';
 import { accountView, adminUsersView } from './account.js';
 import { loginView, signupView } from './auth-pages.js';
 
-export const state = { me: null, signupOpen: false };
+export const state = { me: null, signupOpen: false, config: {} };
 
 // ------------------------------------------------------------------ router
 
@@ -217,7 +217,8 @@ async function searchView() {
 
 (async function boot() {
   try {
-    const me = await api.get('/api/auth/me');
+    const [me, config] = await Promise.all([api.get('/api/auth/me'), api.get('/api/config').catch(() => ({}))]);
+    state.config = config;
     state.me = me.user;
     state.signupOpen = !!me.signupOpen;
     state.firstRun = !!me.firstRun; // brand-new install: first visitor lands on registration

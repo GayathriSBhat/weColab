@@ -16,6 +16,7 @@ import { mimeFor, isTextual } from './mime.js';
 import { refreshDocLinks, relatedDocs, siteGraph, liveDocIds } from './graph.js';
 import { createCleanup } from './cleanup.js';
 import { registerAccountRoutes } from './account.js';
+import { registerGoogleRoutes } from './google.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -30,9 +31,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * @param {number} [opts.maxUploadMb]   per-file upload limit
  * @param {boolean} [opts.allowSignup]  allow self-registration (the first user can always register)
  * @param {boolean} [opts.secureCookies] set the Secure flag on session cookies
+ * @param {object} [opts.google]        Google sign-in / Drive settings (see googleConfigFromEnv in google.js)
+ * @param {object} [opts.googleOverrides] test doubles for Google network calls
  */
 export async function createApp({
   dataDir, databaseUrl, gcsBucket, gcsPrefix, maxUploadMb = 200, allowSignup = true, secureCookies = false,
+  google = {}, googleOverrides = {},
 }) {
   const db = await openDatabase({ databaseUrl, dataDir });
   const storage = createStorage({ dataDir, gcsBucket, gcsPrefix });
@@ -124,9 +128,8 @@ export async function createApp({
 
   const userName = async (d, id) => (id ? (await d.get('SELECT name FROM users WHERE id = ?', id))?.name ?? null : null);
 
-  /** Streams the request body into storage under a fresh key, enforcing the size limit. */
-  async function storeUpload(req, contentType) {
-    const declared = Number(req.headers['content-length']);
+  /** Streams `source` into storage under a fresh key, enforcing the size limit. */
+  async function storeStream(source, contentType, declared) {
     if (declared > maxUploadBytes) fail(413, `File exceeds the ${maxUploadMb} MB limit`);
     const key = crypto.randomUUID();
     let size = 0;
@@ -137,10 +140,53 @@ export async function createApp({
         cb(null, chunk);
       },
     });
-    req.on('error', (err) => counter.destroy(err));
-    req.pipe(counter);
+    source.on('error', (err) => counter.destroy(err));
+    source.pipe(counter);
     await storage.put(key, counter, { size: Number.isFinite(declared) ? declared : undefined, contentType });
     return { key, size };
+  }
+
+  /**
+   * Saves a file stream as a new document, or as a new version when a file with the same name exists in the folder.
+   * Used by browser uploads and imports (e.g. Google Drive). Returns { created, document }.
+   */
+  async function saveUpload({ site, role, user, folderId, name, comment = '', source, declaredSize, mime, activity }) {
+    const findExisting = (d) => d.get(`${DOC_SELECT} WHERE d.site_id = ? AND d.folder_id IS NOT DISTINCT FROM ? AND lower(d.name) = lower(?) AND d.deleted_at IS NULL`,
+      site.id, folderId, name);
+    const before = await findExisting(db);
+    if (before) assertCanEditDoc(before, user, role);
+
+    const { key, size } = await storeStream(source, mime, declaredSize);
+    let result;
+    try {
+      result = await db.tx(async (t) => {
+        const existing = await findExisting(t);
+        if (existing) {
+          await t.run('SELECT id FROM documents WHERE id = ? FOR UPDATE', existing.id); // serialise concurrent uploads of one file
+          const fresh = await t.get(`${DOC_SELECT} WHERE d.id = ?`, existing.id);
+          assertCanEditDoc(fresh, user, role);
+          const version = fresh.current_version + 1;
+          await t.run('INSERT INTO document_versions (document_id, version, storage_key, size, mime, comment, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            fresh.id, version, key, size, mime, comment, user.id);
+          await t.run('UPDATE documents SET current_version = ?, size = ?, mime = ?, updated_by = ?, updated_at = now() WHERE id = ?',
+            version, size, mime, user.id, fresh.id);
+          await logActivity(t, site.id, user.id, 'update', 'document', fresh.id, activity?.(fresh.name, version) ?? `uploaded a new version of "${fresh.name}" (v${version})`);
+          return { id: fresh.id, created: false };
+        }
+        const { id } = await t.get('INSERT INTO documents (site_id, folder_id, name, size, mime, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          site.id, folderId, name, size, mime, user.id, user.id);
+        await t.run('INSERT INTO document_versions (document_id, version, storage_key, size, mime, comment, created_by) VALUES (?, 1, ?, ?, ?, ?, ?)',
+          id, key, size, mime, comment, user.id);
+        await logActivity(t, site.id, user.id, 'create', 'document', id, activity?.(name, 1) ?? `uploaded "${name}"`);
+        return { id, created: true };
+      });
+    } catch (err) {
+      await storage.remove([key]);
+      throw err;
+    }
+    await indexEntry(db, site.id, 'doc', result.id, name, await readTextForIndex(key, mime, size));
+    await refreshLinks(site.id, result.id); // keep graph links (mentions / similar wording) current for every upload path
+    return { created: result.created, document: publicDoc(await getDoc(db, site.id, result.id)) };
   }
 
   // Lists: column schema + item validation.
@@ -297,6 +343,16 @@ export async function createApp({
 
   // Profile, password, sessions, account deletion and admin user management live in account.js.
   registerAccountRoutes({ router, db, secureCookies });
+
+  // Google sign-in and Drive import (inactive until configured).
+  const googleConfig = {
+    clientId: '', clientSecret: '', apiKey: '', appId: '', publicUrl: '', allowedDomains: [], ...google,
+  };
+  const googleInfo = registerGoogleRoutes({
+    router, db, config: googleConfig, allowSignup, secureCookies, saveUpload, folderChain, mimeFor, safeName, overrides: googleOverrides,
+  });
+
+  router.get('/api/config', async () => ({ google: googleInfo.publicConfig }), { public: true });
 
   // ---------------------------------------------------------- admin cleanup
   // Every POST plans by default; pass "dry_run": false to apply.
@@ -560,44 +616,11 @@ export async function createApp({
     await folderChain(db, site.id, folderId);
     const name = safeName(url.searchParams.get('name'), 'File name');
     const comment = str(url.searchParams.get('comment'), 'Comment', { max: 500, optional: true });
-    const findExisting = (d) => d.get(`${DOC_SELECT} WHERE d.site_id = ? AND d.folder_id IS NOT DISTINCT FROM ? AND lower(d.name) = lower(?) AND d.deleted_at IS NULL`,
-      site.id, folderId, name);
-
-    const before = await findExisting(db);
-    if (before) assertCanEditDoc(before, user, role);
-
-    const mime = mimeFor(name, req.headers['content-type']);
-    const { key, size } = await storeUpload(req, mime);
-    let result;
-    try {
-      result = await db.tx(async (t) => {
-        const existing = await findExisting(t);
-        if (existing) {
-          await t.run('SELECT id FROM documents WHERE id = ? FOR UPDATE', existing.id); // serialise concurrent uploads of one file
-          const fresh = await t.get(`${DOC_SELECT} WHERE d.id = ?`, existing.id);
-          assertCanEditDoc(fresh, user, role);
-          const version = fresh.current_version + 1;
-          await t.run('INSERT INTO document_versions (document_id, version, storage_key, size, mime, comment, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            fresh.id, version, key, size, mime, comment, user.id);
-          await t.run('UPDATE documents SET current_version = ?, size = ?, mime = ?, updated_by = ?, updated_at = now() WHERE id = ?',
-            version, size, mime, user.id, fresh.id);
-          await logActivity(t, site.id, user.id, 'update', 'document', fresh.id, `uploaded a new version of "${fresh.name}" (v${version})`);
-          return { id: fresh.id, created: false };
-        }
-        const { id } = await t.get('INSERT INTO documents (site_id, folder_id, name, size, mime, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          site.id, folderId, name, size, mime, user.id, user.id);
-        await t.run('INSERT INTO document_versions (document_id, version, storage_key, size, mime, comment, created_by) VALUES (?, 1, ?, ?, ?, ?, ?)',
-          id, key, size, mime, comment, user.id);
-        await logActivity(t, site.id, user.id, 'create', 'document', id, `uploaded "${name}"`);
-        return { id, created: true };
-      });
-    } catch (err) {
-      await storage.remove([key]);
-      throw err;
-    }
-    await indexEntry(db, site.id, 'doc', result.id, name, await readTextForIndex(key, mime, size));
-    await refreshLinks(site.id, result.id);
-    return [result.created ? 201 : 200, { document: publicDoc(await getDoc(db, site.id, result.id)) }];
+    const { created, document } = await saveUpload({
+      site, role, user, folderId, name, comment, source: req,
+      declaredSize: Number(req.headers['content-length']), mime: mimeFor(name, req.headers['content-type']),
+    });
+    return [created ? 201 : 200, { document }];
   });
 
   router.get('/api/sites/:slug/documents/:id', async ({ user, params }) => {
@@ -1089,6 +1112,19 @@ export async function createApp({
 
   const STATIC_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png' };
 
+  // Page CSP. Google's Picker and token popup need a few extra sources, added only when Drive import is enabled.
+  const extra = googleInfo.cspSources || {};
+  const src = (base, more = []) => [base, ...more].join(' ');
+  const PAGE_CSP = [
+    "default-src 'self'",
+    `script-src ${src("'self'", extra.script)}`,
+    `style-src ${src("'self'", extra.style)}`,
+    `img-src ${src("'self' data: blob:", extra.img)}`,
+    `connect-src ${src("'self'", extra.connect)}`,
+    `frame-src ${src("'self'", extra.frame)}`,
+    "object-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "form-action 'self'",
+  ].join('; ');
+
   function serveStatic(req, res, url) {
     let rel;
     try { rel = decodeURIComponent(url.pathname); } catch { rel = '/'; }
@@ -1098,7 +1134,7 @@ export async function createApp({
     }
     res.writeHead(200, {
       'Content-Type': STATIC_TYPES[path.extname(file)] || 'application/octet-stream',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; frame-src 'self'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+      'Content-Security-Policy': PAGE_CSP,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
       'Cache-Control': 'no-cache',

@@ -34,6 +34,8 @@ export function registerAccountRoutes({ router, db, secureCookies }) {
     if (!row || !verifyPassword(str(password, field, { max: 200 }), row.password_hash)) fail(400, `${field} is incorrect`);
   }
 
+  const hasPassword = async (userId) => !!(await db.get('SELECT password_hash FROM users WHERE id = ?', userId))?.password_hash;
+
   const audit = (d, adminId, action, summary, details = {}) =>
     d.run('INSERT INTO admin_audit (user_id, action, summary, details_json) VALUES (?, ?, ?, ?)', adminId, action, summary, JSON.stringify(details));
 
@@ -65,12 +67,16 @@ export function registerAccountRoutes({ router, db, secureCookies }) {
   // ------------------------------------------------------------- your account
 
   router.get('/api/account', async ({ user }) => {
-    const row = await db.get(`SELECT id, name, email, is_admin, created_at FROM users WHERE id = ?`, user.id);
+    const row = await db.get(`SELECT id, name, email, is_admin, created_at, password_hash <> '' AS has_password, google_email FROM users WHERE id = ?`, user.id);
     const sites = await db.all(`SELECT s.slug, s.title, m.role AS role FROM site_members m JOIN sites s ON s.id = m.site_id
                                 WHERE m.user_id = ? ORDER BY lower(s.title)`, user.id);
     const sessions = await db.get('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND token != ? AND expires_at > ?', user.id, user.token, Date.now());
     const { reasons } = await deletionBlockers(user.id);
-    return { account: { ...row, is_admin: !!row.is_admin }, sites, other_sessions: sessions.n, deletion_blockers: reasons };
+    const { google_email: googleEmail, ...account } = row;
+    return {
+      account: { ...account, is_admin: !!row.is_admin, has_password: !!row.has_password, google: { linked: !!googleEmail, email: googleEmail } },
+      sites, other_sessions: sessions.n, deletion_blockers: reasons,
+    };
   });
 
   router.patch('/api/account', async ({ user, body }) => {
@@ -87,7 +93,8 @@ export function registerAccountRoutes({ router, db, secureCookies }) {
   });
 
   router.post('/api/auth/password', async ({ user, body }) => {
-    await assertPassword(user.id, body.current);
+    // Accounts created with Google have no password yet: they can set one without a current password.
+    if (await hasPassword(user.id)) await assertPassword(user.id, body.current);
     const next = str(body.next, 'New password', { min: 8, max: 200 });
     await db.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(next), user.id);
     await db.run('DELETE FROM sessions WHERE user_id = ? AND token != ?', user.id, user.token); // sign out other devices
@@ -100,7 +107,7 @@ export function registerAccountRoutes({ router, db, secureCookies }) {
   });
 
   router.delete('/api/account', async ({ res, user, body }) => {
-    await assertPassword(user.id, body.password, 'Password');
+    if (await hasPassword(user.id)) await assertPassword(user.id, body.password, 'Password');
     if (body.confirm !== 'DELETE') fail(400, 'Type DELETE to confirm');
     const { reasons } = await deletionBlockers(user.id);
     if (reasons.length) fail(409, `You can't delete your account yet. ${reasons.join(' ').replace(/They are/g, 'You are')}`);
@@ -114,7 +121,7 @@ export function registerAccountRoutes({ router, db, secureCookies }) {
   router.get('/api/admin/users', async ({ user }) => {
     adminOnly(user);
     return {
-      users: await db.all(`SELECT u.id, u.name, u.email, u.is_admin, u.created_at,
+      users: await db.all(`SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.google_sub IS NOT NULL AS google_linked,
         (SELECT COUNT(*) FROM site_members m WHERE m.user_id = u.id) AS site_count,
         (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions
         FROM users u ORDER BY lower(u.name)`, Date.now()),

@@ -23,6 +23,7 @@ The UI is a plain-JavaScript single-page app.
 | **Search** | Full-text search over file names *and* text file contents, list items, pages, lists and sites. Results are limited to sites you can access |
 | **Activity** | A per-site and cross-site feed of who changed what |
 | **Related documents** | A graph of how files relate. Files are linked automatically when one names another (or links to its weColab URL) or when they share much of the same wording; people can add labelled links too ("supersedes", "appendix of"…). Each document lists its related files, ranked, with the reason; a **Document graph** page draws the whole site |
+| **Google** | *Continue with Google* sign-in and sign-up (links to an existing account with the same verified email; can be limited to your Workspace domain), and *Import from Google Drive* in every document library: pick files in Google's picker; Google Docs, Sheets and Slides arrive as Word, Excel and PowerPoint. Both are off until configured |
 | **Your account** | *My account* page: edit your name and email (changing email needs your password), change your password (signs out other devices), sign out everywhere else, see your sites, and delete your account (needs your password and typing `DELETE`; blocked while you are the last admin or the only owner of a site) |
 | **Admin** | Users page: create accounts with a generated temporary password, edit name, email and admin role, reset passwords, sign a user out everywhere, delete users. Every change is recorded in the admin audit log |
 | **Site cleanup** | For administrators: every site's storage, recycle-bin and old-version usage, last activity, and flags for *inactive*, *empty* and *ownerless* sites. Bulk-empty recycle bins, remove old file versions (keeping the latest N), delete sites, assign owners, purge orphaned stored files and expired sessions, and rebuild document links. Every action previews exactly what it removes before you confirm, and is recorded in a cleanup history |
@@ -68,6 +69,10 @@ The demo data creates two accounts, a "Product Team" site (folders, files with v
 | `WECOLAB_MAX_UPLOAD_MB` | `200` | Per-file upload limit (Cloud Run caps request bodies at 32 MB) |
 | `WECOLAB_ALLOW_SIGNUP` | `true` | Set to `false` so only admins can create accounts (the first account can always register) |
 | `WECOLAB_SECURE_COOKIES` | `false` | Set to `true` when serving over HTTPS |
+| `WECOLAB_PUBLIC_URL` | *(unset)* | The address people open weColab at, e.g. `http://localhost:3001` or `https://wecolab.example.com`. Needed for Google sign-in |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | *(unset)* | OAuth client for Google sign-in (see below) |
+| `GOOGLE_API_KEY`, `GOOGLE_PROJECT_NUMBER` | *(unset)* | With `GOOGLE_CLIENT_ID`: turn on Google Drive import (Picker) |
+| `WECOLAB_GOOGLE_ALLOWED_DOMAINS` | *(any)* | Comma-separated Google Workspace domains allowed to sign in with Google, e.g. `kenpath.io` |
 
 ### Where data is stored
 
@@ -77,6 +82,44 @@ The demo data creates two accounts, a "Product Team" site (folders, files with v
 | Uploaded files (one object per version, random UUID names) | `data/files/` | `gs://<project>-wecolab-files/` |
 
 The schema is created and upgraded automatically at startup (`src/db.js`, the `MIGRATIONS` list). In Postgres mode an advisory lock lets several Cloud Run instances start at the same time safely. On Cloud Run, the app refuses to start without `DATABASE_URL` and `WECOLAB_GCS_BUCKET`, because the container disk is temporary.
+
+## Google sign-in and Google Drive import
+
+Both features stay hidden until they are configured. You need one Google Cloud project; the one you deploy to is fine. Google only allows OAuth clients to be created in the Cloud Console, so these steps are manual.
+
+1. **Turn on the APIs**:
+   ```bash
+   gcloud services enable drive.googleapis.com picker.googleapis.com --project <your-project>
+   ```
+2. **OAuth consent screen**: open Console → *Google Auth Platform* → *Branding*. Enter the app name (weColab), a support email and your domain.
+   - Under *Audience*, choose **Internal** to allow only your Google Workspace organisation, or **External**. While an External app is in *Testing*, add the people who should be able to sign in as test users.
+   - Under *Data access*, add the scopes `openid`, `email`, `profile` and `https://www.googleapis.com/auth/drive.file`. `drive.file` gives access only to the files a person picks, which is not a restricted scope.
+3. **OAuth client**: *Clients* → *Create client* → *Web application*.
+   - *Authorized JavaScript origins*: `http://localhost:3001`, plus your production address such as `https://wecolab.example.com`.
+   - *Authorized redirect URIs*: `http://localhost:3001/api/auth/google/callback`, plus `https://wecolab.example.com/api/auth/google/callback`.
+   - Copy the **Client ID** and **Client secret**.
+4. **API key for the Drive picker**: *APIs & Services* → *Credentials* → *Create credentials* → *API key*. Restrict it to the **Google Picker API**, and to *HTTP referrers* `http://localhost:3001/*` and `https://wecolab.example.com/*`.
+5. **Project number**:
+   ```bash
+   gcloud projects describe <your-project> --format='value(projectNumber)'
+   ```
+6. **Start weColab** with the settings, and open it at exactly the `WECOLAB_PUBLIC_URL` address. Cookies are per host, so `localhost` and `127.0.0.1` count as different sites:
+   ```bash
+   WECOLAB_PUBLIC_URL=http://localhost:3001 PORT=3001 \
+   GOOGLE_CLIENT_ID=…apps.googleusercontent.com GOOGLE_CLIENT_SECRET=… \
+   GOOGLE_API_KEY=… GOOGLE_PROJECT_NUMBER=… \
+   npm start
+   ```
+   The start-up log shows `google: sign-in on, Drive import on`.
+
+How it behaves:
+- **First sign-in with Google.** It signs in to the account that already has that verified email, or creates a new account when sign-ups are allowed. The very first account on a new install becomes the administrator.
+- **Accounts created through Google** have no password. People can set one later under **My account**, and link or unlink Google there.
+- **Drive import** copies the picked files into the current folder. Importing a file with the same name again adds a new version.
+  - Google Docs, Sheets and Slides are converted to `.docx`, `.xlsx` and `.pptx`, and Drawings to `.pdf`.
+  - Folders and Forms can't be imported.
+  - weColab keeps a copy: later edits in Drive don't sync.
+- **On Cloud Run**, put the client secret in Secret Manager and pass `GOOGLE_CLIENT_SECRET` with `--set-secrets`. Set the other variables with `--set-env-vars`, and set `WECOLAB_PUBLIC_URL` to the service URL.
 
 ## Deploying to Google Cloud
 
@@ -230,6 +273,9 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - `GET|POST /api/admin/users`, `PATCH|DELETE /api/admin/users/:id`, `POST /api/admin/users/:id/sign-out`
 - Site cleanup (administrators): `GET /api/admin/cleanup/sites?inactive_days=`, `GET|POST …/cleanup/storage`, `POST …/cleanup/empty-recycle|trim-versions|delete-sites|rebuild-links|assign-owner`, `GET …/cleanup/audit`. Every `POST` is a dry run that returns the plan unless the body has `"dry_run": false`
 - `GET /api/health`: database and storage check (no sign-in needed)
+- `GET /api/config`: which Google features are on (public)
+- `GET /api/auth/google/start?next=` (or `?mode=link`), `GET /api/auth/google/callback`: Google sign-in; `DELETE /api/account/google` unlinks
+- `POST /api/sites/:slug/import/google-drive` with `{ access_token, folder_id, files: [ids] }` (up to 20): import picked Drive files
 
 ## Security notes
 
@@ -239,6 +285,10 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - Uploaded files are stored under random names and never under the user's file path. They download as attachments with `nosniff` and a sandboxing CSP. Only images, PDFs and plain text are shown inline.
 - The Markdown renderer escapes all HTML and only allows `http(s)`, `mailto`, relative and anchor links.
 - CSV export neutralizes spreadsheet formula injection.
+- Google sign-in uses the authorization-code flow with PKCE, so the client secret stays on the server.
+  - The flow's state is single-use, expires after 10 minutes, and is bound to the browser by a cookie, which blocks forged sign-ins.
+  - The ID token's signature, audience, expiry and nonce are verified, and only Google-verified emails are accepted.
+- Drive import uses a short-lived `drive.file` token that covers only the files a person picks. The server uses it only to download those files from `www.googleapis.com`, and never stores or logs it.
 
 - On Google Cloud, the bucket is private and only the app's service account can reach it. Every download goes through the app's permission checks. The database password exists only in Secret Manager.
 
