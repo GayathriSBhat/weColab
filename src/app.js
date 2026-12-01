@@ -13,6 +13,8 @@ import {
   checkLoginThrottle, recordLoginFailure, clearLoginFailures,
 } from './auth.js';
 import { mimeFor, isTextual } from './mime.js';
+import { refreshDocLinks, relatedDocs, siteGraph, liveDocIds } from './graph.js';
+import { createCleanup } from './cleanup.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -35,6 +37,7 @@ export async function createApp({
   const storage = createStorage({ dataDir, gcsBucket, gcsPrefix });
   const maxUploadBytes = maxUploadMb * 1024 * 1024;
   const router = new Router();
+  const cleanup = createCleanup({ db, storage });
 
   // ---------------------------------------------------------------- helpers
   // Helpers take a db handle `d` so they can run inside a transaction (d = t) or outside it (d = db).
@@ -51,6 +54,11 @@ export async function createApp({
   siteId, kind, refId, clean(title), clean(body).slice(0, 200_000));
 
   const unindex = (d, kind, refId) => d.run('DELETE FROM search_index WHERE kind = ? AND ref_id = ?', kind, refId);
+
+  /** Re-derives a document's mention/similar links after its index entry changed. Never fails the request. */
+  async function refreshLinks(siteId, docId) {
+    try { await db.tx((t) => refreshDocLinks(t, siteId, docId)); } catch (err) { console.error('Link refresh failed for document', docId, err); }
+  }
 
   async function readTextForIndex(storageKey, mime, size) {
     if (!isTextual(mime) || size > 2 * 1024 * 1024) return '';
@@ -330,6 +338,70 @@ export async function createApp({
     return { ok: true };
   });
 
+  // ---------------------------------------------------------- admin cleanup
+  // Every POST plans by default; pass "dry_run": false to apply.
+
+  const adminOnly = (user) => { if (!user.is_admin) fail(403, 'Administrators only'); };
+  const dryRunOf = (body) => body.dry_run !== false;
+  const siteIdsOf = (body) => (body.site_ids === undefined || body.site_ids === null ? null : body.site_ids);
+  const daysOf = (v, field) => {
+    if (v === undefined || v === null || v === '') return 0;
+    const n = Number(v); // not int(): that one is for ids and rejects 0, which here means "any age"
+    if (!Number.isInteger(n) || n < 0 || n > 36500) fail(400, `${field} must be a whole number from 0 to 36500`);
+    return n;
+  };
+
+  router.get('/api/admin/cleanup/sites', async ({ user, url }) => {
+    adminOnly(user);
+    const days = daysOf(url.searchParams.get('inactive_days'), 'inactive_days') || 180;
+    return cleanup.siteInventory({ inactiveDays: days });
+  });
+
+  router.post('/api/admin/cleanup/delete-sites', async ({ user, body }) => {
+    adminOnly(user);
+    return cleanup.deleteSites({ siteIds: body.site_ids, dryRun: dryRunOf(body), userId: user.id });
+  });
+
+  router.post('/api/admin/cleanup/empty-recycle', async ({ user, body }) => {
+    adminOnly(user);
+    return cleanup.emptyRecycle({ siteIds: siteIdsOf(body), olderThanDays: daysOf(body.older_than_days, 'older_than_days'), dryRun: dryRunOf(body), userId: user.id });
+  });
+
+  router.post('/api/admin/cleanup/trim-versions', async ({ user, body }) => {
+    adminOnly(user);
+    return cleanup.trimVersions({
+      siteIds: siteIdsOf(body), keep: body.keep === undefined ? 5 : int(body.keep, 'keep'),
+      olderThanDays: daysOf(body.older_than_days, 'older_than_days'), dryRun: dryRunOf(body), userId: user.id,
+    });
+  });
+
+  router.post('/api/admin/cleanup/assign-owner', async ({ user, body }) => {
+    adminOnly(user);
+    return cleanup.assignOwner({ siteId: int(body.site_id, 'site_id'), targetUserId: int(body.user_id, 'user_id'), adminId: user.id });
+  });
+
+  router.get('/api/admin/cleanup/storage', async ({ user }) => {
+    adminOnly(user);
+    const { orphans: { keys, ...orphans }, ...scan } = await cleanup.storageScan();
+    return { ...scan, orphans };
+  });
+
+  router.post('/api/admin/cleanup/storage', async ({ user, body }) => {
+    adminOnly(user);
+    if (!body.purge_orphans && !body.purge_sessions) fail(400, 'Choose purge_orphans and/or purge_sessions');
+    return cleanup.storageCleanup({ purgeOrphans: !!body.purge_orphans, purgeSessions: !!body.purge_sessions, dryRun: dryRunOf(body), userId: user.id });
+  });
+
+  router.post('/api/admin/cleanup/rebuild-links', async ({ user, body }) => {
+    adminOnly(user);
+    return cleanup.rebuildLinks({ siteIds: siteIdsOf(body), dryRun: dryRunOf(body), userId: user.id });
+  });
+
+  router.get('/api/admin/cleanup/audit', async ({ user }) => {
+    adminOnly(user);
+    return { entries: await cleanup.auditLog() };
+  });
+
   // ------------------------------------------------------------------ sites
 
   router.get('/api/sites', async ({ user }) => {
@@ -564,6 +636,7 @@ export async function createApp({
       throw err;
     }
     await indexEntry(db, site.id, 'doc', result.id, name, await readTextForIndex(key, mime, size));
+    await refreshLinks(site.id, result.id);
     return [result.created ? 201 : 200, { document: publicDoc(await getDoc(db, site.id, result.id)) }];
   });
 
@@ -618,6 +691,7 @@ export async function createApp({
     if (name !== doc.name) {
       const v = await db.get('SELECT * FROM document_versions WHERE document_id = ? AND version = ?', doc.id, doc.current_version);
       await indexEntry(db, site.id, 'doc', doc.id, name, await readTextForIndex(v.storage_key, v.mime, v.size));
+      await refreshLinks(site.id, doc.id);
     }
     await logActivity(db, site.id, user.id, 'update', 'document', doc.id, name !== doc.name ? `renamed "${doc.name}" to "${name}"` : `moved "${name}"`);
     return { document: publicDoc(await getDoc(db, site.id, doc.id)) };
@@ -669,6 +743,7 @@ export async function createApp({
       throw err;
     }
     await indexEntry(db, site.id, 'doc', doc.id, doc.name, await readTextForIndex(key, from.mime, from.size));
+    await refreshLinks(site.id, doc.id);
     return { document: publicDoc(await getDoc(db, site.id, doc.id)) };
   });
 
@@ -679,6 +754,56 @@ export async function createApp({
     await db.run('UPDATE documents SET deleted_at = now(), checked_out_by = NULL WHERE id = ?', doc.id);
     await logActivity(db, site.id, user.id, 'delete', 'document', doc.id, `deleted "${doc.name}"`);
     return { ok: true };
+  });
+
+  // ------------------------------------------------------- document graph
+
+  router.get('/api/sites/:slug/documents/:id/related', async ({ user, params, url }) => {
+    const { site, role } = await requireSite(db, user, params.slug);
+    const doc = await getDoc(db, site.id, int(params.id, 'id'));
+    const depth = int(url.searchParams.get('depth'), 'depth', { optional: true }) ?? 2;
+    const limit = int(url.searchParams.get('limit'), 'limit', { optional: true }) ?? 20;
+    return { role, document: { id: doc.id, name: doc.name }, ...(await relatedDocs(db, site.id, doc.id, { depth, limit })) };
+  });
+
+  router.post('/api/sites/:slug/documents/:id/links', async ({ user, params, body }) => {
+    const { site } = await requireSite(db, user, params.slug, 'member');
+    const doc = await getDoc(db, site.id, int(params.id, 'id'));
+    const targetId = int(body.target_id, 'target_id');
+    if (targetId === doc.id) fail(400, 'A document cannot be linked to itself');
+    if (!(await liveDocIds(db, site.id, [targetId])).has(targetId)) fail(404, 'The document to link to was not found on this site');
+    const target = await getDoc(db, site.id, targetId);
+    const label = clean(str(body.label, 'Label', { max: 60, optional: true })).trim();
+    const existing = await db.get(`SELECT id FROM document_links WHERE origin = 'manual'
+      AND ((source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?))`, doc.id, target.id, target.id, doc.id);
+    if (existing) fail(409, `"${doc.name}" is already linked to "${target.name}"`);
+    const link = await db.tx(async (t) => {
+      const row = await t.get(`INSERT INTO document_links (site_id, source_id, target_id, origin, label, created_by)
+                               VALUES (?, ?, ?, 'manual', ?, ?) RETURNING id`, site.id, doc.id, target.id, label, user.id);
+      await logActivity(t, site.id, user.id, 'update', 'document', doc.id, `linked "${doc.name}" to "${target.name}"${label ? ` (${label})` : ''}`);
+      return row;
+    });
+    return [201, { link: { id: link.id, origin: 'manual', label, direction: 'out', other_id: target.id, other_name: target.name } }];
+  });
+
+  router.delete('/api/sites/:slug/documents/:id/links/:linkId', async ({ user, params }) => {
+    const { site } = await requireSite(db, user, params.slug, 'member');
+    const doc = await getDoc(db, site.id, int(params.id, 'id'));
+    const link = await db.get(`SELECT l.*, s.name AS source_name, t.name AS target_name FROM document_links l
+      JOIN documents s ON s.id = l.source_id JOIN documents t ON t.id = l.target_id
+      WHERE l.id = ? AND l.site_id = ? AND (l.source_id = ? OR l.target_id = ?)`, int(params.linkId, 'linkId'), site.id, doc.id, doc.id);
+    if (!link) fail(404, 'Link not found');
+    if (link.origin !== 'manual') fail(400, 'Automatic links follow the documents\' content and cannot be removed by hand');
+    await db.tx(async (t) => {
+      await t.run('DELETE FROM document_links WHERE id = ?', link.id);
+      await logActivity(t, site.id, user.id, 'update', 'document', doc.id, `unlinked "${link.source_name}" from "${link.target_name}"`);
+    });
+    return { ok: true };
+  });
+
+  router.get('/api/sites/:slug/graph', async ({ user, params }) => {
+    const { site, role } = await requireSite(db, user, params.slug);
+    return { role, ...(await siteGraph(db, site.id)) };
   });
 
   // ----------------------------------------------------------- recycle bin

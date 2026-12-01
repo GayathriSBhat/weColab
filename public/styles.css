@@ -442,6 +442,57 @@ details.menu summary::-webkit-details-marker { display: none; }
 
 /* ------------------------------------------------------------ responsive */
 
+/* ---------------------------------------------------------- related documents */
+.related-list { list-style: none; margin: 0; padding: 4px 0; }
+.related-item { display: flex; align-items: center; gap: 12px; padding: 8px 14px; }
+.related-item + .related-item { border-top: 1px solid var(--border); }
+.related-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: var(--text); }
+.related-main:hover { text-decoration: none; }
+.related-main:hover .related-name { color: var(--brand-text); text-decoration: underline; }
+.related-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.related-name { font-weight: 600; }
+.related-reasons { display: flex; flex-wrap: wrap; gap: 4px; }
+.related-reasons .chip { margin-left: 0; font-weight: 500; }
+.related-reasons .chip .icon { margin-right: 2px; }
+.related-score { flex: none; }
+.meter { display: block; width: 64px; height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--brand); border-radius: inherit; }
+
+/* ------------------------------------------------------------- document graph */
+.graph-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 6px; }
+.graph-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--text-muted); }
+.graph-legend li { display: flex; align-items: center; gap: 6px; }
+.legend-swatch { display: inline-block; width: 22px; height: 0; border-top: 3px solid; }
+.graph-card { overflow: hidden; background: var(--surface); }
+.graph-svg { display: block; width: 100%; height: auto; max-height: 75vh; min-height: 320px; }
+.gedge { stroke-linecap: round; opacity: .55; transition: opacity .15s; }
+.gedge-manual { stroke: var(--a0); border-color: var(--a0); }
+.gedge-mention { stroke: var(--a2); border-color: var(--a2); }
+.gedge-similar { stroke: var(--a4); border-color: var(--a4); stroke-dasharray: 5 4; }
+.legend-swatch.gedge-similar { border-top-style: dashed; }
+.gnode { cursor: pointer; transition: opacity .15s; }
+.gnode circle { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 2; }
+.gnode text { fill: var(--text); font-size: 12px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.gnode:hover circle, .gnode:focus circle, .gnode-focus circle { fill: var(--brand); }
+.gnode:focus { outline: none; }
+.gnode:focus-visible circle { stroke: var(--focus); stroke-width: 4; }
+.graph-svg.has-focus .gnode:not(.is-near) { opacity: .25; }
+.graph-svg.has-focus .gedge:not(.is-near) { opacity: .1; }
+.graph-svg.has-focus .gedge.is-near { opacity: .95; }
+
+/* --------------------------------------------------------------- site cleanup */
+.cleanup-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 10px; color: var(--text-muted); font-size: 13px; }
+.flag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.flag-row:empty { display: none; }
+.flag-row .chip { margin-left: 0; }
+.table .num, .table th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.table-compact td, .table-compact th { padding-top: 6px; padding-bottom: 6px; }
+.inline-field { display: inline-flex; align-items: center; gap: 6px; }
+.input-sm { width: 80px; padding: 4px 8px; }
+.audit-list { list-style: none; margin: 0; padding: 4px 0; }
+.audit-list li { padding: 10px 16px; overflow-wrap: anywhere; }
+.audit-list li + li { border-top: 1px solid var(--border); }
+
 @media (max-width: 1000px) {
   .two-col, .detail-grid { grid-template-columns: 1fr; }
   .editor { grid-template-columns: 1fr; }
@@ -465,4 +516,6 @@ details.menu summary::-webkit-details-marker { display: none; }
   .news-card.featured .news-art { width: 100%; min-height: 110px; }
   .commandbar .filter { width: 100%; margin-left: 0; }
   .col-row { grid-template-columns: 1fr 1fr; }
+  .related-score { display: none; }
+  .cleanup-bar .btn-row { width: 100%; }
 }

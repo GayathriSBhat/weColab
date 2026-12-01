@@ -1,6 +1,7 @@
 import { api, enc, setUnauthorizedHandler } from './api.js';
 import { h, icon, avatar, toast, modal, field, formatDate, emptyState, promptDialog } from './dom.js';
 import { siteRoutes } from './site.js';
+import { cleanupView, adminTabs } from './cleanup.js';
 
 export const state = { me: null, signupOpen: false };
 
@@ -11,6 +12,7 @@ const routes = [
   [/^\/$/, homeView],
   [/^\/search$/, searchView],
   [/^\/admin$/, adminView],
+  [/^\/admin\/cleanup$/, (...a) => (state.me.is_admin ? cleanupView(...a) : notFound())],
   ...siteRoutes,
 ];
 
@@ -48,8 +50,9 @@ export const refresh = () => render();
 
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a');
-  if (!a || a.target || a.hasAttribute('download') || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-  const url = new URL(a.href, location.href);
+  // getAttribute (not .href/.target) so SVG <a> elements, whose properties are SVGAnimatedString, work too.
+  if (!a || !a.getAttribute('href') || a.getAttribute('target') || a.hasAttribute('download') || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+  const url = new URL(a.getAttribute('href'), location.href);
   if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   e.preventDefault();
   if (url.pathname + url.search !== location.pathname + location.search) navigate(url.pathname + url.search + url.hash);
@@ -296,6 +299,7 @@ async function adminView() {
     h('div', { class: 'page-head' },
       h('div', {}, h('h1', {}, 'Administration'), h('p', { class: 'muted' }, `${users.length} user${users.length === 1 ? '' : 's'}. Administrators have owner rights on every site.`)),
       h('button', { class: 'btn btn-primary', onclick: addUser }, icon('plus'), 'Add user')),
+    adminTabs('users'),
     h('div', { class: 'card table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Email'), h('th', {}, 'Sites'), h('th', {}, 'Joined'), h('th', {}, 'Administrator'), h('th', {}))),
       h('tbody', {}, users.map((u) => h('tr', {},

@@ -20,7 +20,9 @@ The UI is a plain-JavaScript single-page app.
 | **Pages** | Markdown wiki pages and news posts, with a live-preview editor |
 | **Search** | Full-text search over file names *and* text file contents, list items, pages, lists and sites. Results are limited to sites you can access |
 | **Activity** | A per-site and cross-site feed of who changed what |
+| **Related documents** | A graph of how files relate. Files are linked automatically when one names another (or links to its weColab URL) or when they share much of the same wording; people can add labelled links too ("supersedes", "appendix of"…). Each document lists its related files, ranked, with the reason; a **Document graph** page draws the whole site |
 | **Admin** | User management: add users, grant or revoke admin, reset passwords |
+| **Site cleanup** | For administrators: every site's storage, recycle-bin and old-version usage, last activity, and flags for *inactive*, *empty* and *ownerless* sites. Bulk-empty recycle bins, remove old file versions (keeping the latest N), delete sites, assign owners, purge orphaned stored files and expired sessions, and rebuild document links. Every action previews exactly what it removes before you confirm, and is recorded in a cleanup history |
 
 ## Quick start
 
@@ -182,6 +184,8 @@ src/
   server.js   entry point (env config)
   app.js      HTTP server + all API routes
   db.js       Postgres layer (pg pool or embedded PGlite), schema migrations, full-text search
+  graph.js    document relationship graph: derived links, related-document ranking
+  cleanup.js  administrator site cleanup (plans first, applies on confirmation)
   storage.js  file blobs: local disk or Google Cloud Storage
   auth.js     password hashing (scrypt), sessions, site role checks
   http.js     router, JSON/body helpers, validation
@@ -190,11 +194,13 @@ public/
   index.html, styles.css
   js/app.js       shell, router, home, search, admin
   js/site.js      site layout, home, members, settings, recycle bin
-  js/docs.js      document library and document details
+  js/docs.js      document library, document details and related documents
+  js/graph.js     site document graph (SVG)
+  js/cleanup.js   Administration → Site cleanup
   js/lists.js     lists and items
   js/pages.js     pages, news and editor
   js/markdown.js  safe Markdown renderer
-test/api.test.js
+test/api.test.js, test/graph-cleanup.test.js
 scripts/
   seed-demo.js            sample content for a running instance
   migrate-from-sqlite.js  copy data from the original SQLite version
@@ -216,7 +222,9 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - `GET|POST /api/sites/:slug/lists`, `GET|PATCH|DELETE …/lists/:id`, `POST|PATCH|DELETE …/lists/:id/items[/:itemId]`, `GET …/lists/:id/export`
 - `GET|POST /api/sites/:slug/pages`, `GET|PATCH|DELETE …/pages/:page`
 - `GET /api/search?q=&site=`, `GET /api/activity`, `GET /api/sites/:slug/activity`
+- `GET /api/sites/:slug/documents/:id/related?depth=1..3&limit=`: ranked related documents with reasons; `POST …/documents/:id/links` `{ target_id, label }` and `DELETE …/documents/:id/links/:linkId` manage manual links; `GET /api/sites/:slug/graph`: the site's whole graph
 - `GET|POST /api/admin/users`, `PATCH /api/admin/users/:id`
+- Site cleanup (administrators): `GET /api/admin/cleanup/sites?inactive_days=`, `GET|POST …/cleanup/storage`, `POST …/cleanup/empty-recycle|trim-versions|delete-sites|rebuild-links|assign-owner`, `GET …/cleanup/audit`. Every `POST` is a dry run that returns the plan unless the body has `"dry_run": false`
 - `GET /api/health`: database and storage check (no sign-in needed)
 
 ## Security notes

@@ -34,6 +34,15 @@ class LocalStorage {
   async exists(key) { return fs.promises.access(this.#path(key)).then(() => true, () => false); }
   async remove(keys) { await Promise.allSettled(keys.map((k) => fs.promises.rm(this.#path(k), { force: true }))); }
   async list() { return (await fs.promises.readdir(this.dir)).filter((k) => KEY_RE.test(k)); }
+  /** Every stored blob with its size and creation time (file mtime: blobs are written once, never modified). */
+  async listWithInfo() {
+    const out = [];
+    for (const key of await this.list()) {
+      const st = await fs.promises.stat(this.#path(key)).catch(() => null);
+      if (st) out.push({ key, size: st.size, createdAt: st.mtime });
+    }
+    return out;
+  }
 }
 
 class GcsStorage {
@@ -82,6 +91,13 @@ class GcsStorage {
   async list() {
     const [files] = await (await this.ready).getFiles({ prefix: this.prefix });
     return files.map((f) => f.name.slice(this.prefix.length)).filter((k) => KEY_RE.test(k));
+  }
+  /** Every stored blob with its size and creation time (object metadata.timeCreated). */
+  async listWithInfo() {
+    const [files] = await (await this.ready).getFiles({ prefix: this.prefix });
+    return files
+      .map((f) => ({ key: f.name.slice(this.prefix.length), size: Number(f.metadata.size) || 0, createdAt: new Date(f.metadata.timeCreated) }))
+      .filter((b) => KEY_RE.test(b.key));
   }
 }
 

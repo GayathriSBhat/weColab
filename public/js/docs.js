@@ -199,7 +199,7 @@ export async function docDetailView(slug, id) {
       });
     };
 
-    const preview = await buildPreview(slug, d);
+    const [preview, relatedBlock] = await Promise.all([buildPreview(slug, d), relatedSection(slug, d, editable)]);
     const crumbs = h('nav', { class: 'breadcrumb', 'aria-label': 'Folder path' },
       h('a', { href: `${base}/documents` }, 'Documents'),
       breadcrumb.map((b) => [h('span', { class: 'sep' }, '›'), h('a', { href: `${base}/documents?folder=${b.id}` }, b.name)]),
@@ -231,6 +231,7 @@ export async function docDetailView(slug, id) {
             h('dt', {}, 'Type'), h('dd', { class: 'break' }, d.mime),
             h('dt', {}, 'Modified'), h('dd', {}, `${fullDate(d.updated_at)} by ${d.updated_by_name || '—'}`),
             h('dt', {}, 'Created'), h('dd', {}, `${fullDate(d.created_at)} by ${d.created_by_name || '—'}`)))),
+      relatedBlock,
       h('section', { class: 'block', id: 'versions' },
         h('div', { class: 'block-head' }, h('h2', {}, 'Version history')),
         h('div', { class: 'card table-wrap' }, h('table', { class: 'table' },
@@ -268,4 +269,89 @@ async function buildPreview(slug, d) {
   }
   return emptyState('file', 'No preview available', `Download the file to open it in its app (${formatSize(d.size)}).`,
     h('a', { href: contentUrl(slug, d.id), class: 'btn', download: '' }, icon('download'), 'Download'));
+}
+
+// --------------------------------------------------------- related documents
+
+const docHref = (slug, id) => `${siteBase(slug)}/documents/${id}`;
+
+/** Why a document is related, as short chips. */
+function reasonChips(r) {
+  const chips = r.reasons.map((x) => {
+    if (x.origin === 'manual') return h('span', { class: 'chip chip-0', title: 'Linked by a person' }, icon('link', 12), x.label ? `Linked: ${x.label}` : 'Linked');
+    if (x.origin === 'mention') return h('span', { class: 'chip chip-2' }, x.direction === 'out' ? 'Mentioned here' : 'Mentions this file');
+    return h('span', { class: 'chip chip-4', title: 'Shares much of the same wording' }, `Similar wording ${Math.round((x.overlap ?? 0) * 100)}%`);
+  });
+  if (r.via) chips.push(h('span', { class: 'chip' }, `via ${r.via.name}`));
+  return chips;
+}
+
+async function relatedSection(slug, d, editable) {
+  let data;
+  try {
+    data = await api.get(`${siteApi(slug)}/documents/${d.id}/related?depth=2&limit=15`);
+  } catch (err) {
+    return h('section', { class: 'block' }, h('p', { class: 'muted' }, `Related documents are unavailable: ${err.message}`));
+  }
+  const manualFor = (otherId) => data.links.find((l) => l.origin === 'manual' && l.other_id === otherId);
+  const remove = async (link, name) => {
+    if (await confirmDialog('Remove link', `Remove the link between "${d.name}" and "${name}"?`, { confirmLabel: 'Remove' })
+      && await attempt(() => api.del(`${siteApi(slug)}/documents/${d.id}/links/${link.id}`), 'Link removed')) refresh();
+  };
+  const rows = data.related.map((r) => {
+    const manual = manualFor(r.document.id);
+    return h('li', { class: 'related-item' },
+      h('a', { href: docHref(slug, r.document.id), class: 'related-main' },
+        fileBadge(r.document.name),
+        h('span', { class: 'related-text' },
+          h('span', { class: 'related-name break' }, r.document.name),
+          h('span', { class: 'related-reasons' }, reasonChips(r)))),
+      h('span', { class: 'related-score', title: `Relatedness ${Math.round(r.score * 100)}%${r.depth > 1 ? ' (two steps away)' : ''}` },
+        h('span', { class: 'meter' }, h('span', { style: { width: `${Math.round(r.score * 100)}%` } }))),
+      editable && manual ? h('button', { class: 'icon-btn', 'aria-label': `Remove link to ${r.document.name}`, title: 'Remove link', onclick: () => remove(manual, r.document.name) }, icon('x', 16)) : null);
+  });
+  return h('section', { class: 'block', id: 'related' },
+    h('div', { class: 'block-head' },
+      h('h2', {}, 'Related documents'),
+      h('div', { class: 'btn-row' },
+        h('a', { href: `${siteBase(slug)}/graph?focus=${d.id}`, class: 'btn btn-sm' }, icon('graph', 16), 'View graph'),
+        editable ? h('button', { class: 'btn btn-sm', onclick: () => linkDialog(slug, d) }, icon('link', 16), 'Link document') : null)),
+    rows.length
+      ? h('ul', { class: 'card related-list' }, rows)
+      : h('div', { class: 'card' }, emptyState('graph', 'No related documents yet',
+        'Files are linked automatically when one names another or they share wording. You can also link documents yourself.')));
+}
+
+function linkDialog(slug, d) {
+  let chosen = null;
+  const search = h('input', { type: 'search', placeholder: 'Search files on this site…', autocomplete: 'off', 'aria-label': 'Search files' });
+  const results = h('ul', { class: 'picker', role: 'listbox' }, h('li', { class: 'muted' }, 'Type to search.'));
+  const selected = h('p', { class: 'small muted' }, 'No file chosen.');
+  const label = h('input', { name: 'label', maxlength: 60, placeholder: 'e.g. supersedes, appendix of, source data' });
+  let seq = 0;
+  const load = async () => {
+    const q = search.value.trim();
+    const mine = ++seq;
+    if (!q) { results.replaceChildren(h('li', { class: 'muted' }, 'Type to search.')); return; }
+    const { results: found } = await api.get(`/api/search?q=${enc(q)}&site=${enc(slug)}`).catch(() => ({ results: [] }));
+    if (mine !== seq) return;
+    const files = found.filter((r) => r.kind === 'doc' && r.id !== d.id);
+    results.replaceChildren(...(files.length ? files.map((f) => h('li', {}, h('button', {
+      type: 'button', class: 'picker-item', role: 'option',
+      onclick: () => { chosen = f; selected.replaceChildren('Linking to ', h('strong', {}, f.title)); },
+    }, fileBadge(f.title), f.title))) : [h('li', { class: 'muted' }, 'No matching files.')]));
+  };
+  let timer;
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 200); });
+  modal({
+    title: `Link "${d.name}" to another document`,
+    submitLabel: 'Link',
+    body: [field('File', h('div', { class: 'stack' }, search, results, selected)), field('Relationship (optional)', label)],
+    onSubmit: async () => {
+      if (!chosen) throw new Error('Choose a file to link to');
+      await api.post(`${siteApi(slug)}/documents/${d.id}/links`, { target_id: chosen.id, label: label.value.trim() });
+      toast('Documents linked', 'success');
+      refresh();
+    },
+  });
 }
