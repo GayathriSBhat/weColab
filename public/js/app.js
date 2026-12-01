@@ -3,13 +3,15 @@ import { h, icon, avatar, toast, modal, field, formatDate, emptyState, promptDia
 import { siteRoutes } from './site.js';
 import { cleanupView } from './cleanup.js';
 import { accountView, adminUsersView } from './account.js';
+import { loginView, signupView } from './auth-pages.js';
 
 export const state = { me: null, signupOpen: false };
 
 // ------------------------------------------------------------------ router
 
 const routes = [
-  [/^\/login$/, authView, { bare: true }],
+  [/^\/login$/, loginView, { bare: true }],
+  [/^\/signup$/, signupView, { bare: true }],
   [/^\/$/, homeView],
   [/^\/search$/, searchView],
   [/^\/account$/, accountView],
@@ -31,8 +33,13 @@ export async function render() {
   const { pathname } = location;
   const match = routes.map(([re, view, opts]) => ({ m: re.exec(pathname), view, opts: opts || {} })).find((r) => r.m);
 
-  if (!state.me && pathname !== '/login') return navigate(`/login?next=${enc(pathname + location.search)}`, { replace: true });
-  if (state.me && pathname === '/login') return navigate('/', { replace: true });
+  const publicPage = pathname === '/login' || pathname === '/signup';
+  if (!state.me && !publicPage) {
+    // A brand-new install has no accounts yet: start at sign-up, where the first account becomes the administrator.
+    const start = state.firstRun ? '/signup' : '/login';
+    return navigate(pathname === '/' ? start : `${start}?next=${enc(pathname + location.search)}`, { replace: true });
+  }
+  if (state.me && publicPage) return navigate('/', { replace: true });
 
   let content;
   try {
@@ -103,69 +110,6 @@ function notFound(message = 'The page you are looking for does not exist or you 
 }
 
 // -------------------------------------------------------------------- auth
-
-async function authView() {
-  let mode = 'login';
-  const error = h('p', { class: 'form-error', role: 'alert', hidden: true });
-  const name = h('input', { name: 'name', autocomplete: 'name', required: true });
-  const email = h('input', { name: 'email', type: 'email', autocomplete: 'email', required: true });
-  const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
-  const nameField = field('Full name', name);
-  const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' });
-  const switchLink = h('button', { type: 'button', class: 'link-btn' });
-  const title = h('h1');
-  const subtitle = h('p', { class: 'muted' });
-
-  const setMode = (m) => {
-    mode = m;
-    nameField.hidden = m === 'login';
-    name.required = m === 'register';
-    password.autocomplete = m === 'login' ? 'current-password' : 'new-password';
-    password.minLength = m === 'register' ? 8 : 0;
-    title.textContent = m === 'login' ? 'Sign in' : 'Create your account';
-    subtitle.textContent = m === 'login' ? 'Welcome back to your team workspace.' : state.firstRun ? 'You are the first user, so you will be the administrator.' : 'Join your team on weColab.';
-    submit.textContent = m === 'login' ? 'Sign in' : 'Create account';
-    switchLink.textContent = m === 'login' ? 'Create an account' : 'I already have an account';
-    switchLink.hidden = !state.signupOpen;
-    error.hidden = true;
-  };
-  switchLink.addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
-
-  const form = h('form', {
-    class: 'auth-card',
-    onsubmit: async (e) => {
-      e.preventDefault();
-      submit.disabled = true;
-      try {
-        const res = mode === 'login'
-          ? await api.post('/api/auth/login', { email: email.value, password: password.value })
-          : await api.post('/api/auth/register', { name: name.value, email: email.value, password: password.value });
-        state.me = res.user;
-        const next = new URLSearchParams(location.search).get('next');
-        navigate(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true });
-      } catch (err) {
-        error.textContent = err.message;
-        error.hidden = false;
-      } finally {
-        submit.disabled = false;
-      }
-    },
-  },
-  h('div', { class: 'auth-brand' }, h('img', { src: '/favicon.svg', alt: '', width: 40, height: 40 }), h('span', {}, 'weColab')),
-  title, subtitle, nameField, field('Email', email), field('Password', password), error, submit,
-  h('div', { class: 'auth-switch' }, switchLink));
-
-  setMode(state.firstRun ? 'register' : 'login');
-  return h('main', { class: 'auth-page' },
-    h('section', { class: 'auth-hero' },
-      h('h2', {}, 'Your team’s intranet, in one place.'),
-      h('ul', {},
-        h('li', {}, icon('folder'), 'Document libraries with version history and check-out'),
-        h('li', {}, icon('list'), 'Custom lists to track tasks, issues and assets'),
-        h('li', {}, icon('news'), 'News and wiki pages for every team'),
-        h('li', {}, icon('search'), 'Search across everything you can access'))),
-    form);
-}
 
 // -------------------------------------------------------------------- home
 

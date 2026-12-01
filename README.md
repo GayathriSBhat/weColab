@@ -34,7 +34,7 @@ npm install
 npm start                 # http://127.0.0.1:3000  (embedded Postgres + local files in ./data)
 ```
 
-Open the app and create the first account. That account becomes the administrator.
+Open the app: a fresh install opens the **Create account** page (`/signup`). The first account becomes the administrator. Later, people sign up at `/signup` (linked from the sign-in page). If self-registration is turned off (`WECOLAB_ALLOW_SIGNUP=false`), that page tells them to ask an administrator, who creates accounts under **Administration → Users**.
 
 To explore with sample content, load the demo data into a fresh instance while the server is running:
 
