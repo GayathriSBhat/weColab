@@ -2,7 +2,12 @@
 
 A self-hosted, SharePoint-style team collaboration portal. Teams get **sites** with **document libraries**, custom **lists**, **news and wiki pages**, role-based **permissions** and **search** across everything they can access.
 
-It has no third-party dependencies: the server is Node.js with the built-in `node:sqlite` module (including SQLite FTS5 for search), and the UI is a plain-JavaScript single-page app.
+The server is Node.js on **PostgreSQL**, with **Google Cloud Storage** for files. The same code runs:
+
+- **Locally with zero setup.** Records go to *PGlite*, a full Postgres engine embedded in the Node process, and files go to the local disk.
+- **On Google Cloud.** Records go to **Cloud SQL for PostgreSQL**, files to a **Cloud Storage** bucket, and the app runs on **Cloud Run**.
+
+The UI is a plain-JavaScript single-page app.
 
 ## Features
 
@@ -19,10 +24,11 @@ It has no third-party dependencies: the server is Node.js with the built-in `nod
 
 ## Quick start
 
-Requires **Node.js 22.13 or later** (built-in SQLite). Nothing to install.
+Requires **Node.js 22.13 or later**.
 
 ```bash
-npm start                 # http://127.0.0.1:3000
+npm install
+npm start                 # http://127.0.0.1:3000  (embedded Postgres + local files in ./data)
 ```
 
 Open the app and create the first account. That account becomes the administrator.
@@ -40,19 +46,78 @@ node scripts/seed-demo.js http://127.0.0.1:3000
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind address (use `0.0.0.0` to expose on your network) |
-| `WECOLAB_DATA_DIR` | `./data` | SQLite database and uploaded files |
-| `WECOLAB_MAX_UPLOAD_MB` | `200` | Per-file upload limit |
+| `DATABASE_URL` | *(unset)* | PostgreSQL connection string, e.g. Cloud SQL. If unset, an embedded PGlite database is used in `WECOLAB_DATA_DIR/pg` |
+| `WECOLAB_GCS_BUCKET` | *(unset)* | Cloud Storage bucket for uploaded files. If unset, files go to `WECOLAB_DATA_DIR/files`. Auth uses Application Default Credentials |
+| `WECOLAB_GCS_PREFIX` | *(empty)* | Optional object-name prefix inside the bucket |
+| `WECOLAB_DATA_DIR` | `./data` | Local data: the embedded database and/or local files |
+| `WECOLAB_MAX_UPLOAD_MB` | `200` | Per-file upload limit (Cloud Run caps request bodies at 32 MB) |
 | `WECOLAB_ALLOW_SIGNUP` | `true` | Set to `false` so only admins can create accounts (the first account can always register) |
 | `WECOLAB_SECURE_COOKIES` | `false` | Set to `true` when serving over HTTPS |
 
-**Backups:** everything lives in `WECOLAB_DATA_DIR`: `wecolab.db` plus `files/`. Each file version is stored as its own blob under a random name.
+### Where data is stored
+
+| Data | Local mode | Google Cloud |
+|---|---|---|
+| Users, sites, lists, pages, versions, activity, search index | `data/pg/` (PGlite) | Cloud SQL for PostgreSQL 17 |
+| Uploaded files (one object per version, random UUID names) | `data/files/` | `gs://<project>-wecolab-files/` |
+
+The schema is created and upgraded automatically at startup (`src/db.js`, the `MIGRATIONS` list). In Postgres mode an advisory lock lets several Cloud Run instances start at the same time safely. On Cloud Run, the app refuses to start without `DATABASE_URL` and `WECOLAB_GCS_BUCKET`, because the container disk is temporary.
+
+## Deploying to Google Cloud
+
+`scripts/gcp-deploy.sh` provisions everything and deploys. It is safe to re-run: existing resources are reused.
+
+```bash
+gcloud auth login
+PROJECT_ID=my-project REGION=asia-south1 npm run deploy:gcp
+```
+
+It creates:
+- **Cloud SQL** PostgreSQL 17 (`db-f1-micro` by default; set `SQL_TIER` for production) with daily backups and point-in-time recovery
+- a private **Cloud Storage** bucket (uniform access, public access prevention)
+- the database URL in **Secret Manager**
+- a dedicated **service account** with only the Cloud SQL client, bucket object-admin and secret-accessor roles
+- a **Cloud Run** service built from the `Dockerfile`, connected to Cloud SQL over the built-in Unix-socket connector
+
+It prints the URL at the end. Open it and create the first account, which becomes the administrator. Self-registration is turned off there, so add everyone else from the Administration page. Cloud SQL and Cloud Run are billable: the smallest setup costs roughly US$10 a month plus usage.
+
+## Migrating existing data
+
+Data from the original SQLite version (a `data/` folder containing `wecolab.db` and `files/`) can be copied into any target. The target is configured with the same variables as the server. Stop the old server first. The source is opened read-only, the target must be empty, and IDs are preserved.
+
+```bash
+# into the local embedded Postgres
+WECOLAB_DATA_DIR=data npm run migrate:sqlite -- data
+
+# into Google Cloud: start the Cloud SQL Auth Proxy, then
+gcloud auth application-default login
+cloud-sql-proxy my-project:asia-south1:wecolab-db --port 5433 &
+DATABASE_URL="postgresql://wecolab:<password>@127.0.0.1:5433/wecolab" \
+WECOLAB_GCS_BUCKET=my-project-wecolab-files \
+  npm run migrate:sqlite -- /path/to/old/data
+```
+
+The database password is the one stored in Secret Manager (`gcloud secrets versions access latest --secret wecolab-database-url`).
 
 ## Development
 
 ```bash
 npm run dev    # restart on file changes
-npm test       # API integration tests (node:test)
+npm test       # API integration tests (node:test) on embedded Postgres + local files
 ```
+
+To run the same tests against a real Postgres server and a Cloud Storage emulator:
+
+```bash
+docker run -d --name pg -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:17
+docker run -d --name gcs -p 54443:4443 fsouza/fake-gcs-server:1.52.2 -scheme http -port 4443 -external-url http://localhost:54443
+curl -X POST -H 'content-type: application/json' -d '{"name":"wecolab-test"}' 'http://localhost:54443/storage/v1/b?project=test'
+
+TEST_DATABASE_URL=postgres://postgres:pw@127.0.0.1:55432/postgres \
+TEST_GCS_BUCKET=wecolab-test STORAGE_EMULATOR_HOST=http://localhost:54443 npm test
+```
+
+The tests create a throwaway database on that server and drop it afterwards.
 
 ### Layout
 
@@ -60,7 +125,8 @@ npm test       # API integration tests (node:test)
 src/
   server.js   entry point (env config)
   app.js      HTTP server + all API routes
-  db.js       schema (SQLite + FTS5)
+  db.js       Postgres layer (pg pool or embedded PGlite), schema migrations, full-text search
+  storage.js  file blobs: local disk or Google Cloud Storage
   auth.js     password hashing (scrypt), sessions, site role checks
   http.js     router, JSON/body helpers, validation
   mime.js     content-type detection
@@ -73,7 +139,11 @@ public/
   js/pages.js     pages, news and editor
   js/markdown.js  safe Markdown renderer
 test/api.test.js
-scripts/seed-demo.js
+scripts/
+  seed-demo.js            sample content for a running instance
+  migrate-from-sqlite.js  copy data from the original SQLite version
+  gcp-deploy.sh           provision Cloud SQL + Cloud Storage and deploy to Cloud Run
+Dockerfile
 ```
 
 ### API overview
@@ -91,6 +161,7 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - `GET|POST /api/sites/:slug/pages`, `GET|PATCH|DELETE …/pages/:page`
 - `GET /api/search?q=&site=`, `GET /api/activity`, `GET /api/sites/:slug/activity`
 - `GET|POST /api/admin/users`, `PATCH /api/admin/users/:id`
+- `GET /api/health`: database and storage check (no sign-in needed)
 
 ## Security notes
 
@@ -101,8 +172,10 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - The Markdown renderer escapes all HTML and only allows `http(s)`, `mailto`, relative and anchor links.
 - CSV export neutralizes spreadsheet formula injection.
 
-For production, run it behind a TLS-terminating reverse proxy and set `WECOLAB_SECURE_COOKIES=true`.
+- On Google Cloud, the bucket is private and only the app's service account can reach it. Every download goes through the app's permission checks. The database password exists only in Secret Manager.
+
+Cloud Run serves over HTTPS and the container sets `WECOLAB_SECURE_COOKIES=true`. For other production setups, run behind a TLS-terminating reverse proxy and set it yourself.
 
 ## Not included (yet)
 
-Office document co-authoring, SSO/LDAP, email notifications, approval workflows, item-level permissions, and text extraction from Office files or PDFs for search.
+Office document co-authoring, SSO/LDAP, email notifications, approval workflows, item-level permissions, and text extraction from Office files or PDFs for search. Uploads over 32 MB on Cloud Run would need direct-to-bucket signed-URL uploads.

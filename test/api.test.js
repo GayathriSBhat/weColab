@@ -5,11 +5,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
 
-let server, base, dataDir;
+// Backends under test:
+//   default                      → embedded PGlite + local file storage
+//   TEST_DATABASE_URL=postgres://… → a throwaway database is created on that server and dropped afterwards
+//   TEST_GCS_BUCKET=… (+ STORAGE_EMULATOR_HOST for an emulator) → files go to that bucket under a random prefix
+let server, base, dataDir, tempDb, adminUrl;
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wecolab-test-'));
-  server = createApp({ dataDir, maxUploadMb: 1 });
+  let databaseUrl;
+  if (process.env.TEST_DATABASE_URL) {
+    const { default: pg } = await import('pg');
+    adminUrl = process.env.TEST_DATABASE_URL;
+    tempDb = `wecolab_test_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${tempDb}`);
+    await admin.end();
+    const u = new URL(adminUrl);
+    u.pathname = `/${tempDb}`;
+    databaseUrl = u.toString();
+  }
+  server = await createApp({
+    dataDir, databaseUrl, maxUploadMb: 1,
+    gcsBucket: process.env.TEST_GCS_BUCKET, gcsPrefix: `test-${Date.now()}`,
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -18,7 +38,22 @@ after(async () => {
   const closed = new Promise((r) => server.close(r));
   server.closeAllConnections();
   await closed;
+  await server.db.close().catch(() => {});
+  if (tempDb) {
+    const { default: pg } = await import('pg');
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`DROP DATABASE IF EXISTS ${tempDb} WITH (FORCE)`);
+    await admin.end();
+  }
   fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('health check reports the active backends', async () => {
+  const r = await fetch(base + '/api/health').then((x) => x.json());
+  assert.equal(r.ok, true);
+  assert.equal(r.database, process.env.TEST_DATABASE_URL ? 'postgres' : 'pglite');
+  assert.equal(r.storage, process.env.TEST_GCS_BUCKET ? 'gcs' : 'local');
 });
 
 /** Tiny cookie-keeping client. */
@@ -258,12 +293,11 @@ test('activity feed records actions', async () => {
 });
 
 test('site deletion removes stored files', async () => {
-  const before = fs.readdirSync(path.join(dataDir, 'files')).length;
+  const before = (await server.storage.list()).length;
   assert.ok(before > 0);
   assert.equal((await carol.del('/api/sites/marketing-team')).status, 403);
   assert.equal((await bob.del('/api/sites/marketing-team')).status, 200);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(fs.readdirSync(path.join(dataDir, 'files')).length, 0);
+  assert.equal((await server.storage.list()).length, 0);
   assert.equal((await bob.get('/api/search?q=zebra')).data.results.length, 0);
 });
 
