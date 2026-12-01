@@ -464,18 +464,24 @@ details.menu summary::-webkit-details-marker { display: none; }
 .graph-legend li { display: flex; align-items: center; gap: 6px; }
 .legend-swatch { display: inline-block; width: 22px; height: 0; border-top: 3px solid; }
 .graph-card { overflow: hidden; background: var(--surface); }
-.graph-svg { display: block; width: 100%; height: auto; max-height: 75vh; min-height: 320px; }
+.graph-svg { display: block; width: 100%; height: auto; }
+.graph-caption { fill: var(--text-muted); font-size: 13px; font-weight: 600; }
 .gedge { stroke-linecap: round; opacity: .55; transition: opacity .15s; }
 .gedge-manual { stroke: var(--a0); border-color: var(--a0); }
 .gedge-mention { stroke: var(--a2); border-color: var(--a2); }
 .gedge-similar { stroke: var(--a4); border-color: var(--a4); stroke-dasharray: 5 4; }
 .legend-swatch.gedge-similar { border-top-style: dashed; }
 .gnode { cursor: pointer; transition: opacity .15s; }
-.gnode circle { fill: var(--brand-soft); stroke: var(--brand); stroke-width: 2; }
-.gnode text { fill: var(--text); font-size: 12px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
-.gnode:hover circle, .gnode:focus circle, .gnode-focus circle { fill: var(--brand); }
+.gnode-dot { fill: #6b7785; stroke: var(--surface); stroke-width: 3; transition: transform .15s; }
+.gnode-ring { fill: none; stroke: transparent; stroke-width: 3; }
+.gnode-ext { fill: #fff; font-size: 13px; font-weight: 700; letter-spacing: .03em; pointer-events: none; }
+.gnode-label { fill: var(--text); font-size: 14px; font-weight: 500; paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.gnode-word .gnode-dot { fill: #185abd; } .gnode-sheet .gnode-dot { fill: #107c41; } .gnode-slides .gnode-dot { fill: #c43e1c; }
+.gnode-pdf .gnode-dot { fill: #d13438; } .gnode-image .gnode-dot { fill: #8764b8; } .gnode-text .gnode-dot { fill: #5f6b7a; }
+.gnode-archive .gnode-dot { fill: #8a6d3b; } .gnode-media .gnode-dot { fill: #b4009e; }
+.gnode:hover .gnode-ring, .gnode-focus .gnode-ring { stroke: var(--brand); }
 .gnode:focus { outline: none; }
-.gnode:focus-visible circle { stroke: var(--focus); stroke-width: 4; }
+.gnode:focus-visible .gnode-ring { stroke: var(--focus); stroke-width: 4; }
 .graph-svg.has-focus .gnode:not(.is-near) { opacity: .25; }
 .graph-svg.has-focus .gedge:not(.is-near) { opacity: .1; }
 .graph-svg.has-focus .gedge.is-near { opacity: .95; }
