@@ -1,7 +1,8 @@
 import { api, enc, setUnauthorizedHandler } from './api.js';
 import { h, icon, avatar, toast, modal, field, formatDate, emptyState, promptDialog } from './dom.js';
 import { siteRoutes } from './site.js';
-import { cleanupView, adminTabs } from './cleanup.js';
+import { cleanupView } from './cleanup.js';
+import { accountView, adminUsersView } from './account.js';
 
 export const state = { me: null, signupOpen: false };
 
@@ -11,7 +12,8 @@ const routes = [
   [/^\/login$/, authView, { bare: true }],
   [/^\/$/, homeView],
   [/^\/search$/, searchView],
-  [/^\/admin$/, adminView],
+  [/^\/account$/, accountView],
+  [/^\/admin$/, () => (state.me.is_admin ? adminUsersView() : notFound())],
   [/^\/admin\/cleanup$/, (...a) => (state.me.is_admin ? cleanupView(...a) : notFound())],
   ...siteRoutes,
 ];
@@ -71,7 +73,7 @@ function shell(content) {
   const menu = h('div', { class: 'user-menu', hidden: true },
     h('div', { class: 'user-menu-head' }, avatar(state.me.name, 'md'), h('div', {}, h('strong', {}, state.me.name), h('span', { class: 'muted' }, state.me.email))),
     state.me.is_admin ? h('a', { href: '/admin', class: 'menu-item' }, icon('shield'), 'Administration') : null,
-    h('button', { class: 'menu-item', onclick: changePassword }, icon('key'), 'Change password'),
+    h('a', { href: '/account', class: 'menu-item' }, icon('users'), 'My account'),
     h('button', { class: 'menu-item', onclick: logout }, icon('logout'), 'Sign out'));
   const toggle = h('button', { class: 'avatar-btn', 'aria-label': 'Account menu', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; } }, avatar(state.me.name));
   document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.hidden = true; });
@@ -89,16 +91,6 @@ async function logout() {
   await api.post('/api/auth/logout').catch(() => {});
   state.me = null;
   navigate('/login');
-}
-
-function changePassword() {
-  const current = h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' });
-  const next = h('input', { type: 'password', name: 'next', required: true, minlength: 8, autocomplete: 'new-password' });
-  modal({
-    title: 'Change password',
-    body: [field('Current password', current), field('New password', next, 'At least 8 characters. Other sessions will be signed out.')],
-    onSubmit: async () => { await api.post('/api/auth/password', { current: current.value, next: next.value }); toast('Password changed', 'success'); },
-  });
 }
 
 export function errorView(err) {
@@ -275,52 +267,6 @@ async function searchView() {
           h('div', { class: 'muted small' }, KIND[r.kind]?.[0], ' · ', r.site.title),
           r.snippet ? snippetNode(r.snippet) : null))))
       : emptyState('search', q ? 'No results' : 'Search weColab', q ? 'Try different or fewer words.' : 'Type in the search box above.'));
-}
-
-// ------------------------------------------------------------------- admin
-
-async function adminView() {
-  if (!state.me.is_admin) return notFound();
-  const { users } = await api.get('/api/admin/users');
-  const addUser = () => {
-    const name = h('input', { name: 'name', required: true });
-    const email = h('input', { name: 'email', type: 'email', required: true });
-    const password = h('input', { name: 'password', type: 'text', required: true, minlength: 8, autocomplete: 'off' });
-    const admin = h('input', { type: 'checkbox', name: 'admin' });
-    modal({
-      title: 'Add user',
-      submitLabel: 'Add user',
-      body: [field('Full name', name), field('Email', email), field('Temporary password', password, 'Share it with the user; they can change it after signing in.'),
-        h('label', { class: 'check' }, admin, 'Administrator')],
-      onSubmit: async () => { await api.post('/api/admin/users', { name: name.value, email: email.value, password: password.value, is_admin: admin.checked }); toast('User added', 'success'); refresh(); },
-    });
-  };
-  return h('div', { class: 'container' },
-    h('div', { class: 'page-head' },
-      h('div', {}, h('h1', {}, 'Administration'), h('p', { class: 'muted' }, `${users.length} user${users.length === 1 ? '' : 's'}. Administrators have owner rights on every site.`)),
-      h('button', { class: 'btn btn-primary', onclick: addUser }, icon('plus'), 'Add user')),
-    adminTabs('users'),
-    h('div', { class: 'card table-wrap' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Email'), h('th', {}, 'Sites'), h('th', {}, 'Joined'), h('th', {}, 'Administrator'), h('th', {}))),
-      h('tbody', {}, users.map((u) => h('tr', {},
-        h('td', {}, h('span', { class: 'cell-flex' }, avatar(u.name), u.name)),
-        h('td', {}, u.email),
-        h('td', {}, u.site_count),
-        h('td', {}, formatDate(u.created_at)),
-        h('td', {}, h('input', {
-          type: 'checkbox', checked: !!u.is_admin, 'aria-label': `Administrator: ${u.name}`,
-          onchange: async (e) => {
-            try { await api.patch(`/api/admin/users/${u.id}`, { is_admin: e.target.checked }); toast('Updated', 'success'); } catch (err) { e.target.checked = !e.target.checked; toast(err.message, 'error'); }
-          },
-        })),
-        h('td', { class: 'actions' }, h('button', {
-          class: 'btn btn-sm',
-          onclick: async () => {
-            const pw = await promptDialog(`Reset password for ${u.name}`, 'New temporary password (min. 8 characters)', '', { submitLabel: 'Reset' });
-            if (!pw) return;
-            try { await api.patch(`/api/admin/users/${u.id}`, { password: pw }); toast('Password reset', 'success'); } catch (err) { toast(err.message, 'error'); }
-          },
-        }, 'Reset password'))))))));
 }
 
 // -------------------------------------------------------------------- boot

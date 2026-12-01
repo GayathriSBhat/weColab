@@ -15,6 +15,7 @@ import {
 import { mimeFor, isTextual } from './mime.js';
 import { refreshDocLinks, relatedDocs, siteGraph, liveDocIds } from './graph.js';
 import { createCleanup } from './cleanup.js';
+import { registerAccountRoutes } from './account.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -287,15 +288,6 @@ export async function createApp({
     return { user: rest };
   }, { public: true });
 
-  router.post('/api/auth/password', async ({ user, body }) => {
-    const row = await db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
-    if (!verifyPassword(str(body.current, 'Current password', { max: 200 }), row.password_hash)) fail(400, 'Current password is incorrect');
-    const next = str(body.next, 'New password', { min: 8, max: 200 });
-    await db.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(next), user.id);
-    await db.run('DELETE FROM sessions WHERE user_id = ? AND token != ?', user.id, user.token);
-    return { ok: true };
-  });
-
   // ------------------------------------------------------------ users/admin
 
   router.get('/api/users', async ({ url }) => {
@@ -303,40 +295,8 @@ export async function createApp({
     return { users: await db.all('SELECT id, name, email FROM users WHERE name ILIKE ? OR email ILIKE ? ORDER BY name LIMIT 20', term, term) };
   });
 
-  router.get('/api/admin/users', async ({ user }) => {
-    if (!user.is_admin) fail(403, 'Administrators only');
-    return {
-      users: await db.all(`SELECT id, name, email, is_admin, created_at,
-        (SELECT COUNT(*) FROM site_members m WHERE m.user_id = users.id) AS site_count FROM users ORDER BY name`),
-    };
-  });
-
-  router.post('/api/admin/users', async ({ user, body }) => {
-    if (!user.is_admin) fail(403, 'Administrators only');
-    const email = str(body.email, 'Email', { max: 254 }).toLowerCase();
-    if (!EMAIL_RE.test(email)) fail(400, 'Email is not valid');
-    if (await db.get('SELECT 1 AS ok FROM users WHERE lower(email) = ?', email)) fail(409, 'An account with this email already exists');
-    const name = str(body.name, 'Name', { max: 100 });
-    const password = str(body.password, 'Password', { min: 8, max: 200 });
-    const { id } = await db.get('INSERT INTO users (email, name, password_hash, is_admin) VALUES (?, ?, ?, ?) RETURNING id',
-      email, name, hashPassword(password), body.is_admin ? 1 : 0);
-    return [201, { user: { id, email, name } }];
-  });
-
-  router.patch('/api/admin/users/:id', async ({ user, params, body }) => {
-    if (!user.is_admin) fail(403, 'Administrators only');
-    const id = int(params.id, 'id');
-    if (!(await db.get('SELECT 1 AS ok FROM users WHERE id = ?', id))) fail(404, 'User not found');
-    if (typeof body.is_admin === 'boolean') {
-      if (!body.is_admin && (await db.get('SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND id != ?', id)).n === 0) fail(400, 'At least one administrator is required');
-      await db.run('UPDATE users SET is_admin = ? WHERE id = ?', body.is_admin ? 1 : 0, id);
-    }
-    if (body.password !== undefined) {
-      await db.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(str(body.password, 'Password', { min: 8, max: 200 })), id);
-      await db.run('DELETE FROM sessions WHERE user_id = ?', id);
-    }
-    return { ok: true };
-  });
+  // Profile, password, sessions, account deletion and admin user management live in account.js.
+  registerAccountRoutes({ router, db, secureCookies });
 
   // ---------------------------------------------------------- admin cleanup
   // Every POST plans by default; pass "dry_run": false to apply.

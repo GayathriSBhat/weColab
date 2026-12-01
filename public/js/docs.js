@@ -3,6 +3,7 @@ import { h, icon, toast, modal, field, formatDate, fullDate, formatSize, emptySt
 import { renderMarkdown } from './markdown.js';
 import { navigate, refresh, state } from './app.js';
 import { siteShell, siteBase, siteApi, canEdit, actionMenu, attempt } from './site.js';
+import { isEditableText, openDocEditor } from './doc-editor.js';
 
 const contentUrl = (slug, id, { version, inline } = {}) => {
   const qs = new URLSearchParams();
@@ -211,6 +212,7 @@ export async function docDetailView(slug, id) {
         h('div', { class: 'cell-flex' }, fileBadge(d.name), h('h1', { class: 'break' }, d.name)),
         h('div', { class: 'btn-row' },
           h('a', { href: contentUrl(slug, d.id), class: 'btn btn-primary', download: '' }, icon('download'), 'Download'),
+          editable && !blocked && isEditableText(d) ? h('button', { class: 'btn', onclick: () => openDocEditor(slug, d) }, icon('edit'), 'Edit') : null,
           editable && !blocked ? h('button', { class: 'btn', onclick: newVersion }, icon('upload'), 'New version') : null,
           editable && !d.checked_out_by ? h('button', { class: 'btn', onclick: async () => { await attempt(() => api.post(`${siteApi(slug)}/documents/${d.id}/checkout`), 'Checked out'); refresh(); } }, icon('lock'), 'Check out') : null,
           editable && d.checked_out_by && !blocked ? h('button', { class: 'btn', onclick: async () => { await attempt(() => api.post(`${siteApi(slug)}/documents/${d.id}/checkin`), 'Checked in'); refresh(); } }, icon('check'), mine ? 'Check in' : 'Discard check-out') : null,

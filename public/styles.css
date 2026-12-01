@@ -519,3 +519,14 @@ details.menu summary::-webkit-details-marker { display: none; }
   .related-score { display: none; }
   .cleanup-bar .btn-row { width: 100%; }
 }
+
+/* ------------------------------------------------------------- account */
+
+.input-row { display: flex; gap: 6px; align-items: center; }
+.input-row input { flex: 1; min-width: 0; }
+.account-stack { gap: 16px; }
+.blockers { margin: 0; padding-left: 20px; color: var(--warn-text); }
+.credentials {
+  margin: 0; padding: 12px 14px; background: var(--surface-2); border-radius: var(--radius-sm);
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+}

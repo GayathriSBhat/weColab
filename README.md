@@ -15,13 +15,14 @@ The UI is a plain-JavaScript single-page app.
 |---|---|
 | **Sites** | Team sites, each with a home page, news, activity feed and its own permissions |
 | **Permissions** | Site roles: *Owner* (settings and people), *Member* (add and edit content), *Visitor* (read only). The first account becomes the global administrator, with owner rights on every site |
-| **Document libraries** | Nested folders, drag-and-drop upload, previews (images, PDF, text, rendered Markdown), rename and move, version history with restore, check-out and check-in, and a recycle bin with restore and permanent delete |
+| **Document libraries** | Nested folders, drag-and-drop upload, previews (images, PDF, text, rendered Markdown), in-browser editing of text files (Markdown with live preview, TXT, CSV, JSON; every save is a new version), rename and move, version history with restore, check-out and check-in, and a recycle bin with restore and permanent delete |
 | **Lists** | Typed columns (text, multi-line, number, date, choice, yes/no, person, hyperlink), templates (Tasks, Issue tracker, Contacts, Events), sort, filter, edit columns, CSV export |
 | **Pages** | Markdown wiki pages and news posts, with a live-preview editor |
 | **Search** | Full-text search over file names *and* text file contents, list items, pages, lists and sites. Results are limited to sites you can access |
 | **Activity** | A per-site and cross-site feed of who changed what |
 | **Related documents** | A graph of how files relate. Files are linked automatically when one names another (or links to its weColab URL) or when they share much of the same wording; people can add labelled links too ("supersedes", "appendix of"…). Each document lists its related files, ranked, with the reason; a **Document graph** page draws the whole site |
-| **Admin** | User management: add users, grant or revoke admin, reset passwords |
+| **Your account** | *My account* page: edit your name and email (changing email needs your password), change your password (signs out other devices), sign out everywhere else, see your sites, and delete your account (needs your password and typing `DELETE`; blocked while you are the last admin or the only owner of a site) |
+| **Admin** | Users page: create accounts with a generated temporary password, edit name, email and admin role, reset passwords, sign a user out everywhere, delete users. Every change is recorded in the admin audit log |
 | **Site cleanup** | For administrators: every site's storage, recycle-bin and old-version usage, last activity, and flags for *inactive*, *empty* and *ownerless* sites. Bulk-empty recycle bins, remove old file versions (keeping the latest N), delete sites, assign owners, purge orphaned stored files and expired sessions, and rebuild document links. Every action previews exactly what it removes before you confirm, and is recorded in a cleanup history |
 
 ## Quick start
@@ -213,6 +214,7 @@ Dockerfile
 All endpoints are under `/api` and use JSON. Requests that change data must send the header `X-WeColab: 1`.
 
 - `POST /api/auth/register|login|logout|password`, `GET /api/auth/me`
+- `GET|PATCH|DELETE /api/account` (your profile; `DELETE` takes `{ password, confirm: "DELETE" }`), `POST /api/account/sign-out-others`
 - `GET|POST /api/sites`, `GET|PATCH|DELETE /api/sites/:slug`
 - `GET|POST /api/sites/:slug/members`, `PATCH|DELETE /api/sites/:slug/members/:userId`
 - `GET /api/sites/:slug/library?folder=`, `POST|PATCH|DELETE /api/sites/:slug/folders[/:id]`
@@ -223,7 +225,7 @@ All endpoints are under `/api` and use JSON. Requests that change data must send
 - `GET|POST /api/sites/:slug/pages`, `GET|PATCH|DELETE …/pages/:page`
 - `GET /api/search?q=&site=`, `GET /api/activity`, `GET /api/sites/:slug/activity`
 - `GET /api/sites/:slug/documents/:id/related?depth=1..3&limit=`: ranked related documents with reasons; `POST …/documents/:id/links` `{ target_id, label }` and `DELETE …/documents/:id/links/:linkId` manage manual links; `GET /api/sites/:slug/graph`: the site's whole graph
-- `GET|POST /api/admin/users`, `PATCH /api/admin/users/:id`
+- `GET|POST /api/admin/users`, `PATCH|DELETE /api/admin/users/:id`, `POST /api/admin/users/:id/sign-out`
 - Site cleanup (administrators): `GET /api/admin/cleanup/sites?inactive_days=`, `GET|POST …/cleanup/storage`, `POST …/cleanup/empty-recycle|trim-versions|delete-sites|rebuild-links|assign-owner`, `GET …/cleanup/audit`. Every `POST` is a dry run that returns the plan unless the body has `"dry_run": false`
 - `GET /api/health`: database and storage check (no sign-in needed)
 
