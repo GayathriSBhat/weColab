@@ -44,8 +44,21 @@ function showCredentials(title, email, password) {
 
 // ----------------------------------------------------------------- My account
 
+const LINK_MESSAGES = {
+  linked: ['Your Google account is now linked.', 'success'],
+  google_in_use: ['That Google account is already linked to another weColab user.', 'error'],
+  google_cancelled: ['Linking was cancelled.', 'info'],
+  google_expired: ['Linking took too long or was interrupted. Please try again.', 'error'],
+  google_failed: ['Google didn’t complete the link. Please try again.', 'error'],
+  google_unverified: ['That Google account’s email isn’t verified.', 'error'],
+  google_domain: ['That Google account isn’t from an allowed domain.', 'error'],
+};
+const G_LOGO = '<svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+
 export async function accountView() {
   const { account, sites, other_sessions: otherSessions, deletion_blockers: blockers } = await api.get('/api/account');
+  const linkResult = LINK_MESSAGES[new URLSearchParams(location.search).get('google')];
+  if (linkResult) { toast(...linkResult); history.replaceState(null, '', '/account'); }
 
   // Profile
   const name = h('input', { name: 'name', required: true, maxlength: 100, autocomplete: 'name', value: account.name });
@@ -73,7 +86,8 @@ export async function accountView() {
   h('div', {}, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save profile')));
 
   // Password
-  const current = passwordInput('current', { autocomplete: 'current-password' });
+  const hasPassword = account.has_password;
+  const current = passwordInput('current', { autocomplete: 'current-password', required: hasPassword });
   const next = passwordInput('next');
   const confirm = passwordInput('confirm');
   const passwordForm = h('form', {
@@ -82,14 +96,31 @@ export async function accountView() {
       e.preventDefault();
       if (next.input.value !== confirm.input.value) { toast('The new passwords do not match', 'error'); return; }
       try {
-        await api.post('/api/auth/password', { current: current.input.value, next: next.input.value });
-        toast('Password changed. Other devices were signed out.', 'success');
+        await api.post('/api/auth/password', { current: hasPassword ? current.input.value : undefined, next: next.input.value });
+        toast(hasPassword ? 'Password changed. Other devices were signed out.' : 'Password set. You can now also sign in with your email and password.', 'success');
         e.target.reset();
         refresh();
       } catch (err) { toast(err.message, 'error'); }
     },
-  }, field('Current password', current.node), field('New password', next.node, `At least ${MIN_PASSWORD} characters.`), field('Confirm new password', confirm.node),
-  h('div', {}, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Change password')));
+  }, hasPassword ? field('Current password', current.node) : null,
+  field('New password', next.node, `At least ${MIN_PASSWORD} characters.`), field('Confirm new password', confirm.node),
+  h('div', {}, h('button', { class: 'btn btn-primary', type: 'submit' }, hasPassword ? 'Change password' : 'Set password')));
+
+  // Google account
+  const googleCard = state.config?.google?.signIn || account.google.linked ? card('Google account',
+    account.google.linked
+      ? `Linked to ${account.google.email}. You can use “Continue with Google” to sign in.`
+      : 'Link your Google account to sign in with one click.',
+    h('div', { class: 'btn-row' },
+      account.google.linked
+        ? h('button', {
+          class: 'btn', disabled: !hasPassword, title: hasPassword ? null : 'Set a password first so you can still sign in',
+          onclick: async () => {
+            try { await api.del('/api/account/google'); toast('Google account unlinked', 'success'); refresh(); } catch (err) { toast(err.message, 'error'); }
+          },
+        }, 'Unlink Google account')
+        : h('a', { href: '/api/auth/google/start?mode=link', class: 'btn btn-google', target: '_self' }, h('span', { class: 'brand-icon', html: G_LOGO }), 'Link Google account')),
+    account.google.linked && !hasPassword ? h('p', { class: 'muted small' }, 'To unlink Google, first set a password below.') : null) : null;
 
   // Sessions
   const sessions = h('div', { class: 'cell-flex' },
@@ -114,11 +145,11 @@ export async function accountView() {
       body: [
         h('p', {}, 'This permanently deletes your account. You will be removed from all sites and signed out everywhere.'),
         h('p', { class: 'muted' }, 'Files, list items and pages you created stay on their sites; they will no longer show you as the author.'),
-        field('Password', password.node),
+        hasPassword ? field('Password', password.node) : null,
         field('Type DELETE to confirm', typed),
       ],
       onSubmit: async () => {
-        await api.del('/api/account', { password: password.input.value, confirm: typed.value.trim() });
+        await api.del('/api/account', { password: hasPassword ? password.input.value : undefined, confirm: typed.value.trim() });
         state.me = null;
         toast('Your account has been deleted', 'success');
         navigate('/login', { replace: true });
@@ -139,7 +170,8 @@ export async function accountView() {
           h('p', { class: 'muted' }, account.email, ' · ', account.is_admin ? 'Administrator' : 'User', ' · Joined ', formatDate(account.created_at))))),
     h('div', { class: 'stack account-stack' },
       card('Profile', null, profile),
-      card('Password', 'Changing your password signs you out on every other device.', passwordForm),
+      googleCard,
+      card('Password', hasPassword ? 'Changing your password signs you out on every other device.' : 'You sign in with Google. Set a password if you also want to sign in with your email.', passwordForm),
       card('Sessions', null, sessions),
       card('Your sites', null, sites.length
         ? h('ul', { class: 'mini-list' }, sites.map((s) => h('li', {}, h('a', { href: `/sites/${enc(s.slug)}` }, s.title), h('span', { class: `role-chip role-${s.role}` }, s.role))))
@@ -231,7 +263,8 @@ export async function adminUsersView() {
       return h('tr', {},
         h('td', {}, h('span', { class: 'cell-flex' }, avatar(u.name), u.name, self ? h('span', { class: 'muted small' }, '(you)') : null)),
         h('td', {}, u.email),
-        h('td', {}, u.is_admin ? h('span', { class: 'role-chip role-owner' }, 'Administrator') : h('span', { class: 'muted' }, 'User')),
+        h('td', {}, u.is_admin ? h('span', { class: 'role-chip role-owner' }, 'Administrator') : h('span', { class: 'muted' }, 'User'),
+          u.google_linked ? h('span', { class: 'chip', title: 'Signs in with Google' }, 'Google') : null),
         h('td', {}, u.site_count),
         h('td', { title: 'Browsers/devices currently signed in' }, u.active_sessions),
         h('td', { title: fullDate(u.created_at) }, formatDate(u.created_at)),

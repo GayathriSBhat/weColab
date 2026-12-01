@@ -178,6 +178,24 @@ const MIGRATIONS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   `,
+  `
+  -- Google sign-in. google_sub is Google's stable account id ("sub" claim); email can change, sub never does.
+  -- Accounts created through Google have an empty password_hash (password sign-in impossible until one is set).
+  ALTER TABLE users ADD COLUMN google_sub TEXT;
+  ALTER TABLE users ADD COLUMN google_email TEXT;
+  CREATE UNIQUE INDEX users_google_sub ON users (google_sub);
+
+  -- In-flight OAuth sign-ins (state, PKCE verifier, nonce). Kept in the database so any instance can finish the flow.
+  CREATE TABLE oauth_states (
+    state TEXT PRIMARY KEY,
+    code_verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('login', 'link')),
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    next_path TEXT NOT NULL DEFAULT '/',
+    expires_at BIGINT NOT NULL
+  );
+  `,
 ];
 
 function placeholders(sql) {
