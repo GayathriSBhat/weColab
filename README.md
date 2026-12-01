@@ -36,9 +36,19 @@ Open the app and create the first account. That account becomes the administrato
 To explore with sample content, load the demo data into a fresh instance while the server is running:
 
 ```bash
-node scripts/seed-demo.js http://127.0.0.1:3000
-# sign in as admin@example.com / demo-password
+npm run seed:demo -- http://127.0.0.1:3000
 ```
+
+### Demo login credentials
+
+The demo data creates two accounts, a "Product Team" site (folders, files with version history, a task list, news and a wiki page) and an empty "HR & People" site.
+
+| Role | Email | Password |
+|---|---|---|
+| Administrator (owner rights on every site) | `admin@example.com` | `demo-password` |
+| Member of "Product Team" | `sam@example.com` | `demo-password` |
+
+> **Demo use only.** This password is published in this README and in `scripts/seed-demo.js`. Never seed a shared or cloud instance with it. If you already have, change both passwords right away (avatar menu, then **Change password**; admins can also reset passwords under **Administration**). A cloud deployment starts with no accounts: the first person to register becomes the administrator.
 
 ## Configuration
 
