@@ -2,6 +2,8 @@
 
 A self-hosted, SharePoint-style team collaboration portal. Teams get **sites** with **document libraries**, custom **lists**, **news and wiki pages**, role-based **permissions** and **search** across everything they can access.
 
+![weColab home page: a greeting, your sites and recent activity, with a Create site button](docs/screenshots/home.png)
+
 The server is Node.js on **PostgreSQL**, with **Google Cloud Storage** for files. The same code runs:
 
 - **Locally with zero setup.** Records go to *PGlite*, a full Postgres engine embedded in the Node process, and files go to the local disk.
