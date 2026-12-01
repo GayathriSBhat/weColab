@@ -1,0 +1,16 @@
+{
+  "name": "wecolab",
+  "version": "0.1.0",
+  "description": "weColab - a self-hosted, SharePoint-style team collaboration portal (sites, document libraries, lists, pages, search).",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/"
+  },
+  "license": "MIT"
+}
