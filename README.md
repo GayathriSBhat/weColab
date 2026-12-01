@@ -65,7 +65,53 @@ The schema is created and upgraded automatically at startup (`src/db.js`, the `M
 
 ## Deploying to Google Cloud
 
-`scripts/gcp-deploy.sh` provisions everything and deploys. It is safe to re-run: existing resources are reused.
+There are two scripts. Both are safe to re-run, and both reuse existing resources.
+
+| | `npm run deploy:gcp-free` | `npm run deploy:gcp` |
+|---|---|---|
+| App | Cloud Run (scale to zero, max 2 instances) | Cloud Run |
+| Files | Cloud Storage, 5 GB free (US regions) | Cloud Storage, any region |
+| Records | **Neon** free Postgres (1 GB), outside GCP | **Cloud SQL** Postgres 17, with backups and point-in-time recovery |
+| Cost | **US$0** within free limits | about US$10/month and up |
+| Good for | trials, small teams, demos | production |
+
+### Free tier (US$0)
+
+Google Cloud's Always Free tier covers Cloud Run, 5 GB of Cloud Storage (in `us-central1`, `us-west1` or `us-east1` only) and Secret Manager. Cloud SQL has no free tier, so the database runs on [Neon](https://neon.com)'s free plan instead.
+
+1. Create a free Neon project in a US region and copy its connection string. Change `sslmode=require` to `sslmode=verify-full`.
+2. Deploy:
+
+   ```bash
+   gcloud auth login
+   PROJECT_ID=my-project REGION=us-central1 \
+   DATABASE_URL='postgresql://user:pass@ep-xxx-pooler.us-east-2.aws.neon.tech/neondb?sslmode=verify-full' \
+   BILLING_ACCOUNT=XXXXXX-XXXXXX-XXXXXX \
+     npm run deploy:gcp-free
+   ```
+
+   `BILLING_ACCOUNT` is optional. If you set it, the script creates a US$1/month budget that emails you as soon as anything costs money.
+
+To stay inside the free limits, the script:
+- uses request-based billing, scales to zero and allows at most 2 instances,
+- caps uploads at 32 MB,
+- turns off bucket soft-delete (deleted bytes would count against the 5 GB; weColab has its own recycle bin),
+- keeps only the newest secret version,
+- prunes old container images.
+
+Trade-offs to expect:
+- The first request after idle time takes a few seconds, because Cloud Run and Neon both sleep.
+- Storage is limited to about 1 GB of records and 5 GB of files.
+- Outbound traffic beyond the free allowance (downloads) is billed at standard rates.
+- Neon has no point-in-time restore on the free plan.
+
+Free limits are set per billing account and can change. Check [cloud.google.com/free](https://cloud.google.com/free) and [Neon's plans](https://neon.com/docs/introduction/plans).
+
+To move to the paid setup later, point `DATABASE_URL` at Cloud SQL with `npm run migrate:sqlite` or `pg_dump`/`pg_restore`. The bucket stays the same.
+
+### Production (Cloud SQL)
+
+`scripts/gcp-deploy.sh` provisions everything and deploys.
 
 ```bash
 gcloud auth login

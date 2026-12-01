@@ -13,7 +13,8 @@
     "test": "node --test test/",
     "seed:demo": "node scripts/seed-demo.js",
     "migrate:sqlite": "node scripts/migrate-from-sqlite.js",
-    "deploy:gcp": "./scripts/gcp-deploy.sh"
+    "deploy:gcp": "./scripts/gcp-deploy.sh",
+    "deploy:gcp-free": "./scripts/gcp-free-tier.sh"
   },
   "license": "MIT",
   "dependencies": {
